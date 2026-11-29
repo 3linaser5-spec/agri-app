@@ -843,7 +843,7 @@ service cloud.firestore {
         && exists(entitlement)
         && get(entitlement).data.status == 'active'
         // الاشتراك بالمدة: لازم تاريخ الانتهاء لسه في المستقبل.
-        && get(entitlement).data.get('expires_at', timestamp.date('2999-01-01T00:00:00Z')) > request.time;
+        && get(entitlement).data.get('expires_at', request.time + duration.value(36500, 'd')) > request.time;
     }
 
     function farmMemberDocId(farmId) {
@@ -852,7 +852,9 @@ service cloud.firestore {
 
     function isFarmMember(farmId) {
       return signedIn()
-        && exists(/databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId)));
+        && exists(/databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId)))
+        && get(/databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId))).data.user_id == request.auth.uid
+        && get(/databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId))).data.active == true;
     }
 
     function farmRole(farmId) {
@@ -884,7 +886,7 @@ service cloud.firestore {
         return request.resource.data.keys().hasAll(farmRequestKeys())
           && request.resource.data.keys().hasOnly(farmRequestKeys())
           && request.resource.data.uid == uid
-          && request.resource.data.service == 'farm_workspace'
+          && request.resource.data['service'] == 'farm_workspace'
           && request.resource.data.name is string
           && request.resource.data.name.size() > 0
           && request.resource.data.name.size() <= 400
@@ -938,6 +940,7 @@ service cloud.firestore {
         || (signedIn()
           && request.auth.uid == uid
           && resource.data.status == 'rejected'
+          && resource.data.uid == uid
           && validNewFarmRequest());
       allow delete: if isAdmin();
     }
@@ -960,7 +963,8 @@ service cloud.firestore {
           && request.resource.data.invite_code is string
           && request.resource.data.invite_code.matches('^[A-HJ-NP-Z2-9]{6}$')
           && request.resource.data.created_at is string
-          && timestamp.date(request.resource.data.created_at) <= request.time;
+          && request.resource.data.created_at.size() > 0
+          && request.resource.data.created_at.size() <= 64;
       }
 
       // القراءة مفتوحة لأي مستخدم مسجّل لأن الانضمام بكود الدعوة يحتاج
@@ -1013,10 +1017,15 @@ service cloud.firestore {
       // المالك من شاشة الفريق، فالحد ده يمنع تصعيد الصلاحيات.
       allow create: if signedIn()
         && request.resource.data.user_id == request.auth.uid
-        && request.resource.data.role == 'worker'
         && memberId == farmMemberDocId(request.resource.data.farm_id)
-        && exists(/databases/$(database)/documents/farms/$(request.resource.data.farm_id))
-        && validMembershipCreate();
+        && validMembershipCreate()
+        && (
+          (request.resource.data.role == 'worker'
+            && exists(/databases/$(database)/documents/farms/$(request.resource.data.farm_id)))
+          || (request.resource.data.role == 'owner'
+            && getAfter(/databases/$(database)/documents/farms/$(request.resource.data.farm_id)).data.owner_id == request.auth.uid
+            && getAfter(/databases/$(database)/documents/farms/$(request.resource.data.farm_id)).data.farm_id == request.resource.data.farm_id)
+        );
 
       // المالك يغيّر الدور والقطاع ويوقف العضوية (من غير المساس بالمالك).
       function ownerManagesMember() {
@@ -1025,6 +1034,9 @@ service cloud.firestore {
           && request.resource.data.role in ['manager', 'engineer', 'worker']
           && request.resource.data.farm_id == resource.data.farm_id
           && request.resource.data.user_id == resource.data.user_id
+          && request.resource.data.assigned_sector is string
+          && request.resource.data.assigned_sector.size() <= 120
+          && request.resource.data.active is bool
           && request.resource.data.diff(resource.data)
               .affectedKeys().hasOnly(['role', 'assigned_sector', 'active']);
       }
@@ -1037,6 +1049,8 @@ service cloud.firestore {
           && resource.data.user_id != request.auth.uid
           && request.resource.data.farm_id == resource.data.farm_id
           && request.resource.data.user_id == resource.data.user_id
+          && request.resource.data.assigned_sector is string
+          && request.resource.data.assigned_sector.size() <= 120
           && request.resource.data.diff(resource.data)
               .affectedKeys().hasOnly(['assigned_sector']);
       }
@@ -1046,6 +1060,7 @@ service cloud.firestore {
 
       // المالك يشيل أي عضو، وأي عضو يقدر يخرج بنفسه.
       allow delete: if signedIn()
+        && resource.data.role != 'owner'
         && (isFarmOwner(resource.data.farm_id)
           || resource.data.user_id == request.auth.uid);
     }
@@ -1066,6 +1081,8 @@ service cloud.firestore {
           ])
           && request.resource.data.activity_id == activityId
           && request.resource.data.created_by_id == request.auth.uid
+          && isFarmMember(request.resource.data.farm_id)
+          && request.resource.data.creator_role == farmRole(request.resource.data.farm_id)
           && request.resource.data.creator_role in ['owner', 'manager', 'engineer', 'worker']
           && request.resource.data.activity_type in [
             'irrigation', 'fertilizing', 'spraying', 'inspection', 'pruning', 'harvesting'
@@ -1078,10 +1095,8 @@ service cloud.firestore {
           && request.resource.data.image_urls.size() <= 6
           && request.resource.data.status == 'pending_review'
           && request.resource.data.created_at is string
-          // العمليات المؤجلة بدون إنترنت تُرفع بعد ساعات؛ نسمح بـ30 يومًا.
-          && timestamp.date(request.resource.data.created_at) <= request.time
-          && timestamp.date(request.resource.data.created_at)
-              >= request.time - duration.value(30, 'd')
+          && request.resource.data.created_at.size() > 0
+          && request.resource.data.created_at.size() <= 64
           && request.resource.data.is_synced is bool
           && request.resource.data.pending_images is int
           && request.resource.data.pending_images >= 0
@@ -1091,7 +1106,6 @@ service cloud.firestore {
       allow read: if signedIn() && isFarmMember(resource.data.farm_id);
 
       allow create: if signedIn()
-        && isFarmMember(request.resource.data.farm_id)
         && validActivityCreate();
 
       // صاحب العملية يضيف الصور بعد المزامنة أو يصحّح وصفه قبل المراجعة،
@@ -1130,7 +1144,11 @@ service cloud.firestore {
       allow create, update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.keys().hasOnly(['token', 'updated_at'])
-        && request.resource.data.token == token;
+        && request.resource.data.token == token
+        && request.resource.data.token is string
+        && request.resource.data.token.size() > 0
+        && request.resource.data.token.size() <= 4096
+        && request.resource.data.updated_at == request.time;
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 

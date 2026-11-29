@@ -39,7 +39,19 @@ jobs:
         run: |
           rules-tests/node_modules/.bin/firebase emulators:exec \
             --only firestore --project agri-rules-test \
-            "npm test --prefix rules-tests"
+            "npm test --prefix rules-tests" > rules-tests.log 2>&1 \
+            || touch rules-tests.failed
+          cat rules-tests.log
+
+      - name: Upload Firestore rules diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firestore-rules-diagnostics
+          path: |
+            rules-tests.log
+            rules-tests/firestore-debug.log
+          if-no-files-found: ignore
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -69,6 +81,14 @@ jobs:
         if: always()
         run: python3 .github/scripts/annotate_analyze.py analyze.txt 2
 
+      - name: Upload Flutter analyze output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-analyze-output
+          path: analyze.txt
+          if-no-files-found: ignore
+
       # الاختبارات بتتشغّل بعد التحليل. النتيجة JSON بنحوّلها لـ annotations
       # (أخطاء الاختبارات وأخطاء تجميع ملفات الاختبار) عشان تتقري من غير اللوج.
       - name: Test
@@ -77,13 +97,23 @@ jobs:
 
       # حد أدنى لتغطية الأسطر حتى لا تنخفض التغطية بصمت مع أي تعديل جديد.
       - name: Check coverage threshold
-        if: always()
+        if: always() && hashFiles('coverage/lcov.info') != ''
         run: python3 scripts/check_coverage.py coverage/lcov.info 80
 
       - name: Annotate test failures
         if: always()
         run: |
           if [ -f test.json ]; then python3 .github/scripts/annotate_tests.py test.json; fi
+
+      - name: Upload Flutter test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-test-output
+          path: |
+            test.json
+            coverage/lcov.info
+          if-no-files-found: ignore
 
       - name: Fail if the analyzer or the tests found problems
         run: |
@@ -94,6 +124,10 @@ jobs:
           fi
           if [ -f test.failed ]; then
             echo "flutter test failed (see annotations above)"
+            status=1
+          fi
+          if [ -f rules-tests.failed ]; then
+            echo "Firestore rules tests failed (see firestore-rules-diagnostics artifact)"
             status=1
           fi
           exit $status

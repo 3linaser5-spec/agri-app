@@ -21,30 +21,50 @@ service firebase.storage {
         && request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
-
-      // لا يوجد حذف من واجهة الإدارة؛ الحذف مسموح لصاحب المسار للأدمن فقط
-      // لتنظيف ملف يتيم إذا فشل إنشاء بياناته الوصفية في Firestore.
       allow delete: if isAdmin() && request.auth.uid == adminUid;
       allow update: if false;
     }
 
-    // صور عمليات المزرعة: يقرأها أعضاء المزرعة فقط، ويرفعها العضو نفسه
-    // بعد ضغطها على الجهاز (أقصى حجم 1 ميجابايت للصورة).
+    // صور عمليات المزرعة: العضو النشط يقرأ صور مزرعته، وصاحب العملية فقط
+    // يرفع أو يحذف صور العملية المرتبطة بمستند farm_activities.
     match /farms/{farmId}/activities/{activityId}/{fileName} {
-      function isFarmMember() {
-        return signedIn() && firestore.exists(
-          /databases/(default)/documents/farm_members/$(farmId + '_' + request.auth.uid)
-        );
+      function hasActiveFarmMember() {
+        return signedIn()
+          && firestore.exists(
+            /databases/(default)/documents/farm_members/$(farmId + '_' + request.auth.uid)
+          )
+          && firestore.get(
+            /databases/(default)/documents/farm_members/$(farmId + '_' + request.auth.uid)
+          ).data.active == true;
       }
 
-      allow read: if isFarmMember();
-      allow create: if isFarmMember()
+      function activityBelongsToFarm() {
+        return firestore.exists(
+            /databases/(default)/documents/farm_activities/$(activityId)
+          )
+          && firestore.get(
+            /databases/(default)/documents/farm_activities/$(activityId)
+          ).data.farm_id == farmId;
+      }
+
+      function activityAuthor() {
+        return firestore.get(
+          /databases/(default)/documents/farm_activities/$(activityId)
+        ).data.created_by_id == request.auth.uid;
+      }
+
+      allow read: if hasActiveFarmMember() && activityBelongsToFarm();
+      allow create: if hasActiveFarmMember()
+        && activityBelongsToFarm()
+        && activityAuthor()
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 1024 * 1024
         && request.resource.contentType.matches('image/(jpeg|png|webp)');
       allow update: if false;
-      allow delete: if isFarmMember();
+      allow delete: if hasActiveFarmMember()
+        && activityBelongsToFarm()
+        && activityAuthor();
     }
 
     match /{allPaths=**} {

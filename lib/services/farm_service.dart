@@ -739,7 +739,7 @@ class FarmService {
           .doc(token)
           .set({
         'token': token,
-        'updated_at': DateTime.now().toIso8601String(),
+        'updated_at': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
       unawaited(flushPendingUploads());
     } catch (error) {
