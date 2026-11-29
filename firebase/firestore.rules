@@ -147,9 +147,45 @@ service cloud.firestore {
           && request.resource.data.updated_at == request.time;
       }
 
+      // ⭐ اشتراك «إدارة المزارع»: بالمدة فقط (عدد شهور)، بدون مساحة ولا
+      // عدد أعضاء. لازم يطابق طلب اشتراك معتمد في نفس الدفعة.
+      function validFarmWorkspaceGrant() {
+        let requestAfter = getAfter(
+          /databases/$(database)/documents/farm_subscription_requests/$(uid)
+        );
+        return serviceId == 'farm_workspace'
+          && request.resource.data.keys().hasAll([
+            'service', 'status', 'months', 'expires_at',
+            'activated_at', 'activated_by', 'updated_at'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'service', 'status', 'months', 'expires_at',
+            'activated_at', 'activated_by', 'updated_at'
+          ])
+          && request.resource.data['service'] == 'farm_workspace'
+          && request.resource.data.status == 'active'
+          && request.resource.data.months is int
+          && request.resource.data.months >= 1
+          && request.resource.data.months <= 24
+          && request.resource.data.expires_at is timestamp
+          && request.resource.data.expires_at > request.time
+          && request.resource.data.activated_at == request.time
+          && request.resource.data.updated_at == request.time
+          && request.resource.data.activated_by == request.auth.uid
+          && requestAfter.data.status == 'approved'
+          && requestAfter.data.reviewed_by == request.auth.uid
+          && requestAfter.data.reviewed_at == request.time
+          && requestAfter.data.months == request.resource.data.months
+          && requestAfter.data.expires_at == request.resource.data.expires_at;
+      }
+
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create, update: if isAdmin() && (validSatelliteGrant() || validLandscapeGrant());
-      allow delete: if isAdmin() && serviceId in ['satellite_monitoring', 'irrigation_landscape_satellite'];
+      allow create, update: if isAdmin()
+        && (validSatelliteGrant()
+          || validLandscapeGrant()
+          || validFarmWorkspaceGrant());
+      allow delete: if isAdmin()
+        && serviceId in ['satellite_monitoring', 'irrigation_landscape_satellite', 'farm_workspace'];
     }
 
     // ملف المستخدم: صاحبه فقط، وبالحقول التي يكتبها التطبيق حالياً.
@@ -796,6 +832,306 @@ service cloud.firestore {
       allow delete: if signedIn()
         && resource.data.created_by_uid == request.auth.uid;
       allow update: if false;
+    }
+
+    // ── مساحة عمل المزرعة (خدمة بالمشترك لأصحاب المزارع) ──
+    // إنشاء مزرعة يحتاج استحقاق `farm_workspace` نشط لصاحب الحساب.
+    // معرّف العضوية ثابت `farmId_uid` عشان فحص العضوية يبقى exists() واحد.
+    function farmWorkspaceActive() {
+      let entitlement = /databases/$(database)/documents/service_entitlements/$(request.auth.uid)/services/farm_workspace;
+      return signedIn()
+        && exists(entitlement)
+        && get(entitlement).data.status == 'active'
+        // الاشتراك بالمدة: لازم تاريخ الانتهاء لسه في المستقبل.
+        && get(entitlement).data.get('expires_at', timestamp.date('2999-01-01T00:00:00Z')) > request.time;
+    }
+
+    function farmMemberDocId(farmId) {
+      return farmId + '_' + request.auth.uid;
+    }
+
+    function isFarmMember(farmId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId)));
+    }
+
+    function farmRole(farmId) {
+      return get(
+        /databases/$(database)/documents/farm_members/$(farmMemberDocId(farmId))
+      ).data.role;
+    }
+
+    function isFarmOwner(farmId) {
+      return isFarmMember(farmId) && farmRole(farmId) == 'owner';
+    }
+
+    function canReviewFarmActivities(farmId) {
+      return isFarmMember(farmId)
+        && farmRole(farmId) in ['owner', 'manager', 'engineer'];
+    }
+
+    // ── طلبات اشتراك «إدارة المزارع» (بالمدة فقط: عدد شهور) ──
+    // المستخدم ينشئ طلبه بحالة pending، والأدمن هو اللي يحدد الشهور ويعتمده.
+    match /farm_subscription_requests/{uid} {
+      function farmRequestKeys() {
+        return [
+          'uid', 'name', 'phone', 'service', 'status', 'months',
+          'created_at', 'updated_at', 'reviewed_at', 'reviewed_by', 'expires_at'
+        ];
+      }
+
+      function validFarmRequestShape() {
+        return request.resource.data.keys().hasAll(farmRequestKeys())
+          && request.resource.data.keys().hasOnly(farmRequestKeys())
+          && request.resource.data.uid == uid
+          && request.resource.data.service == 'farm_workspace'
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 400
+          && request.resource.data.phone is string
+          && request.resource.data.phone.size() <= 32
+          && request.resource.data.months is int;
+      }
+
+      function validNewFarmRequest() {
+        return validFarmRequestShape()
+          && request.resource.data.status == 'pending'
+          && request.resource.data.months == 0
+          && request.resource.data.created_at == request.time
+          && request.resource.data.updated_at == request.time
+          && request.resource.data.reviewed_at == null
+          && request.resource.data.reviewed_by == null
+          && request.resource.data.expires_at == null;
+      }
+
+      function validFarmApproval() {
+        return resource.data.status in ['pending', 'approved']
+          && validFarmRequestShape()
+          && request.resource.data.created_at == resource.data.created_at
+          && request.resource.data.status == 'approved'
+          && request.resource.data.months >= 1
+          && request.resource.data.months <= 24
+          && request.resource.data.expires_at is timestamp
+          && request.resource.data.expires_at > request.time
+          && request.resource.data.reviewed_at == request.time
+          && request.resource.data.reviewed_by == request.auth.uid
+          && request.resource.data.updated_at == request.time;
+      }
+
+      function validFarmRejection() {
+        return resource.data.status == 'pending'
+          && validFarmRequestShape()
+          && request.resource.data.created_at == resource.data.created_at
+          && request.resource.data.status == 'rejected'
+          && request.resource.data.months == 0
+          && request.resource.data.expires_at == null
+          && request.resource.data.reviewed_at == request.time
+          && request.resource.data.reviewed_by == request.auth.uid
+          && request.resource.data.updated_at == request.time;
+      }
+
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && validNewFarmRequest();
+      allow update: if (isAdmin() && (validFarmApproval() || validFarmRejection()))
+        || (signedIn()
+          && request.auth.uid == uid
+          && resource.data.status == 'rejected'
+          && validNewFarmRequest());
+      allow delete: if isAdmin();
+    }
+
+    match /farms/{farmId} {
+      function validFarmCreate() {
+        return request.resource.data.keys().hasAll([
+            'farm_id', 'name', 'location', 'owner_id', 'invite_code', 'created_at'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'farm_id', 'name', 'location', 'owner_id', 'invite_code', 'created_at'
+          ])
+          && request.resource.data.farm_id == farmId
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 1
+          && request.resource.data.name.size() <= 120
+          && request.resource.data.location is string
+          && request.resource.data.location.size() <= 200
+          && request.resource.data.owner_id == request.auth.uid
+          && request.resource.data.invite_code is string
+          && request.resource.data.invite_code.matches('^[A-HJ-NP-Z2-9]{6}$')
+          && request.resource.data.created_at is string
+          && timestamp.date(request.resource.data.created_at) <= request.time;
+      }
+
+      // القراءة مفتوحة لأي مستخدم مسجّل لأن الانضمام بكود الدعوة يحتاج
+      // البحث بالمزرعة قبل إنشاء العضوية. المستند مفيهوش أي بيانات حساسة.
+      allow read: if signedIn();
+      allow create: if signedIn() && farmWorkspaceActive() && validFarmCreate();
+      allow update: if signedIn()
+        && isFarmOwner(farmId)
+        && request.resource.data.keys().hasOnly([
+            'farm_id', 'name', 'location', 'owner_id', 'invite_code', 'created_at'
+          ])
+        && request.resource.data.farm_id == resource.data.farm_id
+        && request.resource.data.owner_id == resource.data.owner_id
+        && request.resource.data.created_at == resource.data.created_at
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 1
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.invite_code is string
+        && request.resource.data.invite_code.matches('^[A-HJ-NP-Z2-9]{6}$');
+      // حذف المزرعة للمالك فقط، ولا يمكن تغيير المالك أو نقل المزرعة.
+      allow delete: if signedIn() && isFarmOwner(farmId);
+    }
+
+    match /farm_members/{memberId} {
+      function validMembershipCreate() {
+        return request.resource.data.keys().hasAll([
+            'member_id', 'farm_id', 'user_id', 'user_name', 'user_phone',
+            'role', 'assigned_sector', 'joined_at', 'active'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'member_id', 'farm_id', 'user_id', 'user_name', 'user_phone',
+            'role', 'assigned_sector', 'joined_at', 'active'
+          ])
+          && request.resource.data.member_id == memberId
+          && request.resource.data.farm_id is string
+          && request.resource.data.farm_id.size() > 0
+          && request.resource.data.user_name is string
+          && request.resource.data.user_name.size() <= 120
+          && request.resource.data.user_phone is string
+          && request.resource.data.user_phone.size() <= 32
+          && request.resource.data.assigned_sector is string
+          && request.resource.data.assigned_sector.size() <= 120
+          && request.resource.data.joined_at is string
+          && request.resource.data.active == true;
+      }
+
+      allow read: if signedIn() && isFarmMember(resource.data.farm_id);
+
+      // الانضمام الذاتي بكود الدعوة يبدأ دائمًا بدور «عامل»؛ الترقية قرار
+      // المالك من شاشة الفريق، فالحد ده يمنع تصعيد الصلاحيات.
+      allow create: if signedIn()
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.role == 'worker'
+        && memberId == farmMemberDocId(request.resource.data.farm_id)
+        && exists(/databases/$(database)/documents/farms/$(request.resource.data.farm_id))
+        && validMembershipCreate();
+
+      // المالك يغيّر الدور والقطاع ويوقف العضوية (من غير المساس بالمالك).
+      function ownerManagesMember() {
+        return isFarmOwner(resource.data.farm_id)
+          && resource.data.role != 'owner'
+          && request.resource.data.role in ['manager', 'engineer', 'worker']
+          && request.resource.data.farm_id == resource.data.farm_id
+          && request.resource.data.user_id == resource.data.user_id
+          && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['role', 'assigned_sector', 'active']);
+      }
+
+      // المدير يوزّع القطاعات فقط، ومن غير تغيير الأدوار.
+      function managerAssignsSector() {
+        return isFarmMember(resource.data.farm_id)
+          && farmRole(resource.data.farm_id) == 'manager'
+          && resource.data.role != 'owner'
+          && resource.data.user_id != request.auth.uid
+          && request.resource.data.farm_id == resource.data.farm_id
+          && request.resource.data.user_id == resource.data.user_id
+          && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['assigned_sector']);
+      }
+
+      allow update: if signedIn()
+        && (ownerManagesMember() || managerAssignsSector());
+
+      // المالك يشيل أي عضو، وأي عضو يقدر يخرج بنفسه.
+      allow delete: if signedIn()
+        && (isFarmOwner(resource.data.farm_id)
+          || resource.data.user_id == request.auth.uid);
+    }
+
+    match /farm_activities/{activityId} {
+      function validActivityCreate() {
+        return request.resource.data.keys().hasAll([
+            'activity_id', 'farm_id', 'sector_name', 'created_by_id',
+            'creator_name', 'creator_role', 'activity_type', 'description',
+            'image_urls', 'status', 'reviewed_by', 'engineer_notes',
+            'ai_diagnosis_hint', 'created_at', 'is_synced', 'pending_images'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'activity_id', 'farm_id', 'sector_name', 'created_by_id',
+            'creator_name', 'creator_role', 'activity_type', 'description',
+            'image_urls', 'status', 'reviewed_by', 'engineer_notes',
+            'ai_diagnosis_hint', 'created_at', 'is_synced', 'pending_images'
+          ])
+          && request.resource.data.activity_id == activityId
+          && request.resource.data.created_by_id == request.auth.uid
+          && request.resource.data.creator_role in ['owner', 'manager', 'engineer', 'worker']
+          && request.resource.data.activity_type in [
+            'irrigation', 'fertilizing', 'spraying', 'inspection', 'pruning', 'harvesting'
+          ]
+          && request.resource.data.description is string
+          && request.resource.data.description.size() <= 2000
+          && request.resource.data.sector_name is string
+          && request.resource.data.sector_name.size() <= 120
+          && request.resource.data.image_urls is list
+          && request.resource.data.image_urls.size() <= 6
+          && request.resource.data.status == 'pending_review'
+          && request.resource.data.created_at is string
+          // العمليات المؤجلة بدون إنترنت تُرفع بعد ساعات؛ نسمح بـ30 يومًا.
+          && timestamp.date(request.resource.data.created_at) <= request.time
+          && timestamp.date(request.resource.data.created_at)
+              >= request.time - duration.value(30, 'd')
+          && request.resource.data.is_synced is bool
+          && request.resource.data.pending_images is int
+          && request.resource.data.pending_images >= 0
+          && request.resource.data.pending_images <= 6;
+      }
+
+      allow read: if signedIn() && isFarmMember(resource.data.farm_id);
+
+      allow create: if signedIn()
+        && isFarmMember(request.resource.data.farm_id)
+        && validActivityCreate();
+
+      // صاحب العملية يضيف الصور بعد المزامنة أو يصحّح وصفه قبل المراجعة،
+      // وأصحاب الصلاحية الفنية يعتمدوا المراجعة ويضيفوا الملاحظات.
+      function authorUploadsImages() {
+        return resource.data.created_by_id == request.auth.uid
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.created_by_id == resource.data.created_by_id
+          && request.resource.data.farm_id == resource.data.farm_id
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'image_urls', 'pending_images', 'is_synced', 'description',
+            'sector_name', 'ai_diagnosis_hint'
+          ]);
+      }
+
+      function reviewerReviews() {
+        return canReviewFarmActivities(resource.data.farm_id)
+          && request.resource.data.status == 'reviewed'
+          && request.resource.data.reviewed_by == request.auth.uid
+          && request.resource.data.created_by_id == resource.data.created_by_id
+          && request.resource.data.farm_id == resource.data.farm_id
+          && request.resource.data.diff(resource.data)
+              .affectedKeys().hasOnly(['status', 'reviewed_by', 'engineer_notes']);
+      }
+
+      allow update: if signedIn() && (authorUploadsImages() || reviewerReviews());
+
+      allow delete: if signedIn()
+        && (resource.data.created_by_id == request.auth.uid
+          || isFarmOwner(resource.data.farm_id));
+    }
+
+    // مفاتيح إشعارات المزرعة: يكتبها صاحب الحساب فقط، والقراءة من الخادم فقط.
+    match /users/{uid}/farm_push_devices/{token} {
+      allow read: if false;
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token', 'updated_at'])
+        && request.resource.data.token == token;
+      allow delete: if signedIn() && request.auth.uid == uid;
     }
 
     match /irrigationCatalog/{itemId} {
