@@ -28,6 +28,25 @@ service firebase.storage {
       allow update: if false;
     }
 
+    // صور عمليات المزرعة: يقرأها أعضاء المزرعة فقط، ويرفعها العضو نفسه
+    // بعد ضغطها على الجهاز (أقصى حجم 1 ميجابايت للصورة).
+    match /farms/{farmId}/activities/{activityId}/{fileName} {
+      function isFarmMember() {
+        return signedIn() && firestore.exists(
+          /databases/(default)/documents/farm_members/$(farmId + '_' + request.auth.uid)
+        );
+      }
+
+      allow read: if isFarmMember();
+      allow create: if isFarmMember()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update: if false;
+      allow delete: if isFarmMember();
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }

@@ -7,6 +7,7 @@ import 'json_import_screen.dart';
 import 'encyclopedia_admin_screen.dart';
 import 'training_data_admin_screen.dart';
 import 'satellite_access_admin_screen.dart';
+import 'farm_subscriptions_admin_screen.dart';
 import 'active_subscribers_screen.dart';
 import 'irrigation_catalog_admin_screen.dart';
 import 'landscape_satellite_access_admin_screen.dart';
@@ -197,6 +198,20 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                             context,
                             MaterialPageRoute(
                               builder: (_) => const SatelliteAccessAdminScreen(),
+                            ),
+                          );
+                        },
+                      ),
+                      _buildAdminActionCard(
+                        icon: Icons.agriculture,
+                        color: const Color(0xFF047857),
+                        title: 'طلبات اشتراك إدارة المزارع',
+                        subtitle: 'اعتمد الاشتراك بعدد الشهور فقط، وتابع المتبقي والتجديد',
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const FarmSubscriptionsAdminScreen(),
                             ),
                           );
                         },

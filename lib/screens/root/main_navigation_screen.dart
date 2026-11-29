@@ -4,7 +4,7 @@ import '../calculators/nutrient_calculator_screen.dart';
 import '../farm/crop_log_screen.dart';
 import '../farm/farm_sites_screen.dart';
 import '../farm/farm_tasks_screen.dart';
-import '../farm/farm_team_screen.dart';
+import '../farm/farm_dashboard_screen.dart';
 import '../farm/my_farm_screen.dart';
 import '../irrigation/design_hub_screen.dart';
 import '../satellite/satellite_access_gate_screen.dart';
@@ -125,9 +125,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                       Navigator.pop(context);
                       Navigator.push(context, MaterialPageRoute(builder: (_) => const FarmSitesScreen()));
                     }),
-                    _buildActionItem(Icons.groups, 'فريق المزرعة', const Color(0xFF7E22CE), () {
+                    _buildActionItem(Icons.agriculture, 'إدارة المزارع', const Color(0xFF047857), () {
                       Navigator.pop(context);
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const FarmTeamScreen()));
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const FarmDashboardScreen()));
                     }),
                     _buildActionItem(Icons.design_services, 'تصاميمي والتقارير', const Color(0xFF0891B2), () {
                       Navigator.pop(context);

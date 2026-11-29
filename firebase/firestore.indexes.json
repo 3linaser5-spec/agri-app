@@ -23,6 +23,14 @@
         { "fieldPath": "section_id", "order": "ASCENDING" },
         { "fieldPath": "order", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "farm_activities",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "farm_id", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

@@ -13,9 +13,11 @@ import {
   saveSatelliteField,
   setSatelliteSubscriberQuota,
 } from './hls-monitoring';
+import { onFarmActivityCreated } from './farm-notifications';
 
 export {
   getHlsCropAnalysisStatus,
+  onFarmActivityCreated,
   requestHlsCropAnalysis,
   saveSatelliteField,
   setSatelliteSubscriberQuota,
