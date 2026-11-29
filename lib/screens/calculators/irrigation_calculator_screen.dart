@@ -4,8 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../data/irrigation_agronomy_catalog.dart';
 import '../../models/irrigation_bom_models.dart';
 import '../../services/irrigation_bom_service.dart';
+import '../../services/irrigation_planner_service.dart'
+    show IrrigationGrowthStage, IrrigationGrowthStageLabel;
 import '../../utils/dxf_export.dart';
 import '../../utils/dxf_3d_export.dart';
 import '../../utils/irrigation_calc.dart';
@@ -55,6 +58,7 @@ class _IrrigationCalculatorScreenState
     'stream': '20',
     'furrow': '0.75',
     'aspect': '1.5',
+    'rootDepth': '1',
     'radius': '400',
     'rotation': '40',
     'mainLen': '200',
@@ -87,6 +91,7 @@ class _IrrigationCalculatorScreenState
     'stream': 'تصرف المجرى',
     'furrow': 'المسافة بين الخطوط (الأتلام)',
     'aspect': 'نسبة طول/عرض الحقل',
+    'rootDepth': 'عمق الجذور',
     'radius': 'نصف قطر البيفوت',
     'rotation': 'زمن الدورة الكاملة',
     'mainLen': 'بعد المضخة عن الحقل',
@@ -99,9 +104,15 @@ class _IrrigationCalculatorScreenState
     'motorEff': 'كفاءة المحرك',
   };
 
+  /// مساحات سريعة تُعرض كأزرار لتفادي كتابة الأرقام الكبيرة يدويًا.
+  static const _areaPresetValues = <double>[1, 5, 10, 25, 50, 100, 500, 1000];
+
   IrrigationType _type = IrrigationType.drip;
   AreaUnit _unit = AreaUnit.feddan;
   double _lateralDia = 16;
+  CropProfile? _crop;
+  SoilProfile? _soil;
+  IrrigationGrowthStage _stage = IrrigationGrowthStage.midSeason;
   final Map<String, TextEditingController> _c = {};
   List<IrrigationResultLine> _results = const [];
   IrrigationBom? _bom;
@@ -113,6 +124,56 @@ class _IrrigationCalculatorScreenState
       key, () => TextEditingController(text: _defaults[key] ?? ''));
 
   double _v(String key) => NumberUtils.tryParseDouble(_ctrl(key).text) ?? 0;
+
+  String _numText(double v) {
+    if (!v.isFinite) return '';
+    var s = v.toStringAsFixed(2);
+    if (s.contains('.')) {
+      s = s.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    }
+    return s;
+  }
+
+  String get _unitLabel => switch (_unit) {
+        AreaUnit.feddan => 'فدان',
+        AreaUnit.hectare => 'هكتار',
+        AreaUnit.squareMeter => 'متر مربع',
+      };
+
+  /// هل اختار المستخدم «محصول آخر» ليكتب معاملاته بنفسه؟
+  bool get _isManualCrop => _crop?.isManual ?? false;
+
+  /// أقصى فترة عملية بين الريات حسب نظام الري، حتى لو التربة تتحمل أكثر.
+  double get _maxIntervalForType => switch (_type) {
+        IrrigationType.drip => 3,
+        IrrigationType.sprinkler => 7,
+        IrrigationType.pivot => 7,
+        IrrigationType.surface => 14,
+      };
+
+  /// الفترة المقترحة بين الريات من مخزون مياه التربة وعمق جذور المحصول،
+  /// مقيّدة بحد عملي مناسب لنظام الري المختار.
+  double? get _suggestedInterval {
+    final crop = _crop;
+    final soil = _soil;
+    if (crop == null || soil == null) return null;
+    final etc = IrrigationCalc.etc(_v('eto'), _v('kc'));
+    final eff = _v('eff') / 100;
+    if (etc == null) return null;
+    final days = IrrigationAgronomy.intervalDaysForRootDepth(
+      rootDepthM: crop.isManual ? _v('rootDepth') : crop.rootDepthM,
+      soil: soil,
+      etcMmDay: etc,
+      efficiency: eff,
+    );
+    if (days == null) return null;
+    return days > _maxIntervalForType ? _maxIntervalForType : days;
+  }
+
+  /// المساحة الفعلية التي سيتم تصميمها (البيفوت تُحسب من نصف القطر).
+  double get _designAreaM2 => _type == IrrigationType.pivot
+      ? 3.141592653589793 * _v('radius') * _v('radius')
+      : IrrigationCalc.areaToM2(_v('area'), _unit);
 
   @override
   void dispose() {
@@ -171,10 +232,65 @@ class _IrrigationCalculatorScreenState
       _ctrl('eff').text = eff[t]!;
       _ctrl('interval').text = interval[t]!;
       _ctrl('head').text = head[t]!;
+      if (_crop != null) _applyCropSpacing(_crop!);
+      _applySuggestedInterval();
       _results = const [];
+      _bom = null;
       _dxf = null;
       _dxf3d = null;
     });
+  }
+
+  // ───────────────────── المحصول والتربة ─────────────────────
+  void _selectCrop(CropProfile? crop) {
+    if (crop == null) return;
+    setState(() {
+      _crop = crop;
+      _ctrl('kc').text = _numText(crop.kcFor(_stage));
+      if (crop.isManual) _ctrl('rootDepth').text = _numText(crop.rootDepthM);
+      _applyCropSpacing(crop);
+      _applySuggestedInterval();
+      _results = const [];
+      _bom = null;
+    });
+  }
+
+  void _selectStage(IrrigationGrowthStage? stage) {
+    if (stage == null) return;
+    setState(() {
+      _stage = stage;
+      final crop = _crop;
+      // للمحصول اليدوي نحترم قيمة Kc التي كتبها المستخدم.
+      if (crop != null && !crop.isManual) {
+        _ctrl('kc').text = _numText(crop.kcFor(stage));
+      }
+      _applySuggestedInterval();
+      _results = const [];
+    });
+  }
+
+  void _selectSoil(SoilProfile? soil) {
+    if (soil == null) return;
+    setState(() {
+      _soil = soil;
+      _ctrl('infil').text = _numText(soil.infiltrationMmH);
+      _applySuggestedInterval();
+      _results = const [];
+      _bom = null;
+    });
+  }
+
+  /// يملأ مسافات الزراعة وعدد النقاطات من بيانات المحصول (للتنقيط فقط).
+  void _applyCropSpacing(CropProfile crop) {
+    if (_type != IrrigationType.drip) return;
+    _ctrl('rowSp').text = _numText(crop.rowSpacingM);
+    _ctrl('plantSp').text = _numText(crop.plantSpacingM);
+    _ctrl('emitters').text = '${crop.emittersPerPlant}';
+  }
+
+  void _applySuggestedInterval() {
+    final days = _suggestedInterval;
+    if (days != null) _ctrl('interval').text = _numText(days);
   }
 
   void _snack(String msg) {
@@ -199,6 +315,14 @@ class _IrrigationCalculatorScreenState
     if (_type != IrrigationType.pivot &&
         (!_v('area').isFinite || _v('area') <= 0)) {
       _snack('المساحة لازم تكون أكبر من صفر');
+      return;
+    }
+    if (!IrrigationAgronomy.isAreaSupported(_designAreaM2)) {
+      _snack('أقصى مساحة تدعمها الحاسبة ${IrrigationAgronomy.maxAreaLabel(_unitLabel)} — قسّم الأرض على أكثر من تصميم');
+      return;
+    }
+    if (_isManualCrop && _v('rootDepth') <= 0) {
+      _snack('عمق الجذور لازم يكون أكبر من صفر');
       return;
     }
     if (!_v('mainLen').isFinite || _v('mainLen') <= 0) {
@@ -240,6 +364,26 @@ class _IrrigationCalculatorScreenState
     }
 
     final lines = <IrrigationResultLine>[];
+    final crop = _crop;
+    final soil = _soil;
+    if (crop != null || soil != null) {
+      lines.add(const IrrigationResultLine.section('المحصول والتربة'));
+      if (crop != null) {
+        lines.add(IrrigationResultLine.row(
+            'المحصول', '${crop.nameAr} — ${_stage.label}'));
+        lines.add(IrrigationResultLine.row('معامل المحصول Kc', _fmt(_v('kc'))));
+      }
+      if (soil != null) {
+        lines.add(IrrigationResultLine.row('نوع التربة',
+            '${soil.nameAr} — تسرب ${_fmt(soil.infiltrationMmH, 0)} مم/ساعة'));
+      }
+      final suggested = _suggestedInterval;
+      if (suggested != null) {
+        lines.add(IrrigationResultLine.row(
+            'الفترة المقترحة بين الريات', '${_fmt(suggested, 1)} يوم'));
+      }
+    }
+
     String? dxf;
     double? designFlow;
     DripResult? dripResult;
@@ -798,6 +942,77 @@ class _IrrigationCalculatorScreenState
         ),
       );
 
+  Widget _hint(String text) => Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(text,
+            style: const TextStyle(fontSize: 11, color: Colors.grey)),
+      );
+
+  Widget _cropField() => DropdownButtonFormField<String>(
+        initialValue: _crop?.id,
+        isExpanded: true,
+        decoration: _dec('المحصول'),
+        items: [
+          for (final group in CropGroup.values) ...[
+            DropdownMenuItem<String>(
+              value: 'group-${group.name}',
+              enabled: false,
+              child: Text(group.label,
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey.shade600)),
+            ),
+            for (final crop in CropProfile.all.where((c) => c.group == group))
+              DropdownMenuItem<String>(
+                  value: crop.id, child: Text(crop.nameAr)),
+          ],
+        ],
+        onChanged: (id) => _selectCrop(id == null ? null : CropProfile.byId(id)),
+      );
+
+  Widget _stageField() => DropdownButtonFormField<IrrigationGrowthStage>(
+        initialValue: _stage,
+        isExpanded: true,
+        decoration: _dec('مرحلة النمو'),
+        items: [
+          for (final stage in IrrigationGrowthStage.values)
+            DropdownMenuItem(value: stage, child: Text(stage.label)),
+        ],
+        onChanged: _selectStage,
+      );
+
+  Widget _soilField() => DropdownButtonFormField<String>(
+        initialValue: _soil?.id,
+        isExpanded: true,
+        decoration: _dec('نوع التربة'),
+        items: [
+          for (final soil in SoilProfile.all)
+            DropdownMenuItem(value: soil.id, child: Text(soil.nameAr)),
+        ],
+        onChanged: (id) => _selectSoil(id == null ? null : SoilProfile.byId(id)),
+      );
+
+  Widget _areaPresets() => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final preset in _areaPresetValues)
+              ActionChip(
+                label: Text(_numText(preset), style: const TextStyle(fontSize: 12)),
+                onPressed: () => setState(() {
+                  _unit = AreaUnit.feddan;
+                  _ctrl('area').text = _numText(preset);
+                  _applySuggestedInterval();
+                  _results = const [];
+                }),
+              ),
+          ],
+        ),
+      );
+
   List<Widget> _typeInputs() {
     switch (_type) {
       case IrrigationType.drip:
@@ -874,16 +1089,35 @@ class _IrrigationCalculatorScreenState
           padding: const EdgeInsets.all(16),
           children: [
             IrrigationTypeChips(type: _type, onSelected: _selectType),
-            _title('المحصول والمساحة'),
+            _title('المحصول والتربة'),
+            _cropField(),
+            _gap(),
+            _two(_stageField(), _soilField()),
+            if (_isManualCrop) ...[
+              _gap(),
+              _field('rootDepth', suffix: 'م', label: 'عمق الجذور'),
+            ],
+            _hint(_isManualCrop
+                ? 'محصول آخر: اكتب معامل المحصول Kc وعمق الجذور والمسافات من بيانات محطتك.'
+                : 'اختيار المحصول ومرحلة النمو بيحدّد Kc، بدون ما تحتاج تعرف الرقم.'),
+            _title('المساحة والاحتياج المائي'),
             if (_type == IrrigationType.pivot)
               const Text('مساحة البيفوت بتتحسب من نصف القطر.',
                   style: TextStyle(color: Colors.grey))
-            else
+            else ...[
               _areaRow(),
+              _areaPresets(),
+              _hint('اختر مساحة جاهزة أو اكتبها بأي وحدة — الحد الأقصى ${IrrigationAgronomy.maxAreaLabel(_unitLabel)}.'),
+            ],
             _gap(),
-            _two(_field('eto', suffix: 'مم/يوم'), _field('kc')),
+            _field('eto', suffix: 'مم/يوم'),
+            _gap(),
+            _field('kc'),
+            _hint('اتركه كما هو بعد اختيار المحصول، أو عدّله لو عندك قياس مختلف.'),
             _gap(),
             _two(_field('eff', suffix: '%'), _field('interval', suffix: 'يوم')),
+            if (_suggestedInterval != null)
+              _hint('الفترة المقترحة من التربة والمحصول: ${_numText(_suggestedInterval!)} يوم.'),
             if (_type != IrrigationType.pivot) ...[
               _gap(),
               _field('hours', suffix: 'ساعة'),
