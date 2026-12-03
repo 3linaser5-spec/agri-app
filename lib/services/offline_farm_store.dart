@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,7 +15,8 @@ import 'offline_outbox.dart';
 class OfflineFarmStore {
   OfflineFarmStore._();
 
-  static const String _outboxKey = 'farm_outbox_v1';
+  static const String _legacyOutboxKey = 'farm_outbox_v1';
+  static String _outboxKey(String uid) => 'farm_outbox_v2_$uid';
   static const String _cachePrefix = 'farm_cache_v1_';
   static bool _flushing = false;
 
@@ -85,8 +87,13 @@ class OfflineFarmStore {
     required OfflineOperationType type,
     Map<String, dynamic>? data,
   }) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     if (!await hasInternet()) {
+      if (uid == null) {
+        throw StateError('لا يمكن حفظ عملية مزرعة دون اتصال قبل تسجيل الدخول.');
+      }
       await _enqueue(OfflineOperation(
+        userId: uid,
         collection: collection,
         docId: docId,
         type: type,
@@ -114,30 +121,44 @@ class OfflineFarmStore {
   }
 
   static Future<void> _enqueue(OfflineOperation operation) async {
+    final uid = operation.userId;
+    if (uid == null || uid.isEmpty) {
+      throw StateError('عملية المزامنة لا تحمل معرّف الحساب.');
+    }
     final prefs = await SharedPreferences.getInstance();
-    final outbox = OfflineOutbox.decode(prefs.getString(_outboxKey))
+    final outbox = OfflineOutbox.decode(prefs.getString(_outboxKey(uid)))
       ..add(operation);
-    await prefs.setString(_outboxKey, outbox.encode());
+    await prefs.setString(_outboxKey(uid), outbox.encode());
     debugPrint('تم تأجيل عملية على ${operation.collection} حتى رجوع الإنترنت');
   }
 
   static Future<int> pendingCount() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return 0;
     final prefs = await SharedPreferences.getInstance();
-    return OfflineOutbox.decode(prefs.getString(_outboxKey)).length;
+    if (prefs.containsKey(_legacyOutboxKey)) {
+      debugPrint('يوجد طابور قديم غير مرتبط بحساب؛ لن يُنفذ تلقائيًا لحماية الحسابات.');
+    }
+    return OfflineOutbox.decode(prefs.getString(_outboxKey(uid))).length;
   }
 
   /// إرسال كل العمليات المؤجلة بالترتيب؛ تُعاد عدد العمليات الناجحة.
   static Future<int> flush() async {
     if (_flushing) return 0;
     if (!await hasInternet()) return 0;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return 0;
     _flushing = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final outbox = OfflineOutbox.decode(prefs.getString(_outboxKey));
+      final key = _outboxKey(uid);
+      final outbox = OfflineOutbox.decode(prefs.getString(key));
       if (outbox.isEmpty) return 0;
       var success = 0;
       while (!outbox.isEmpty) {
+        if (FirebaseAuth.instance.currentUser?.uid != uid) break;
         final operation = outbox.operations.first;
+        if (operation.userId != uid) break;
         try {
           final reference = FirebaseFirestore.instance
               .collection(operation.collection)
@@ -155,7 +176,7 @@ class OfflineFarmStore {
           }
           outbox.removeAt(0);
           success++;
-          await prefs.setString(_outboxKey, outbox.encode());
+          await prefs.setString(key, outbox.encode());
         } catch (error) {
           debugPrint('تعذر مزامنة عملية مؤجلة: $error');
           break;
@@ -171,7 +192,8 @@ class OfflineFarmStore {
   @visibleForTesting
   static Future<void> clearAll() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_outboxKey);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) await prefs.remove(_outboxKey(uid));
     _cacheMemory.clear();
   }
 }

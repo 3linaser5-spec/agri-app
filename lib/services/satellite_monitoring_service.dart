@@ -157,31 +157,13 @@ class SatelliteMonitoringService {
     return Map<String, dynamic>.from(result.data as Map);
   }
 
-  static Future<void> _deleteCollection(
-    CollectionReference<Map<String, dynamic>> collection,
-  ) async {
-    while (true) {
-      final page = await collection.limit(350).get();
-      if (page.docs.isEmpty) return;
-      final batch = _firestore.batch();
-      for (final document in page.docs) {
-        batch.delete(document.reference);
-      }
-      await batch.commit();
-    }
-  }
-
   static Future<void> deleteField(String fieldId) async {
     final uid = _uid;
     if (uid == null) throw StateError('سجّل الدخول أولاً.');
-    final field = _fields(uid).doc(fieldId);
-    final runs = await field.collection('analysis_runs').get();
-    for (final run in runs.docs) {
-      await _deleteCollection(run.reference.collection('observations'));
-      await run.reference.delete();
-    }
-    await _deleteCollection(field.collection('field_notes'));
-    await field.delete();
+    await _functions.httpsCallable(
+      'deleteSatelliteField',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 540)),
+    ).call({'fieldId': fieldId});
   }
 
   static void _validateField(HlsField field) {

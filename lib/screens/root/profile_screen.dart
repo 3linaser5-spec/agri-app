@@ -132,53 +132,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _deleteAccount() async {
-    final passwordCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final message = await _authService.deleteAccount();
+    if (!mounted) return;
+    await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('حذف الحساب'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-                'سيتم حذف حسابك وبياناتك الشخصية نهائيًا. لا يمكن التراجع عن هذه الخطوة.'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: passwordCtrl,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'كلمة المرور للتأكيد'),
-            ),
-          ],
-        ),
+        title: const Text('حذف الحساب غير متاح حاليًا'),
+        content: Text(message ?? 'لم يتم حذف أي بيانات.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('إلغاء'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('حذف نهائي', style: TextStyle(color: Colors.red)),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('حسنًا'),
           ),
         ],
       ),
     );
-    if (confirmed != true) {
-      passwordCtrl.dispose();
-      return;
-    }
-    setState(() => _saving = true);
-    final error = await _authService.deleteAccount(password: passwordCtrl.text);
-    passwordCtrl.dispose();
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error), backgroundColor: Colors.red),
-      );
-      return;
-    }
-    Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   Future<void> _logout() async {

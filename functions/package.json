@@ -20,7 +20,9 @@
   },
   "overrides": {
     "rimraf": "^6.1.4",
-    "glob": "^14.0.4",
-    "minimatch": "^11.0.5"
+    "fast-xml-parser": "^5.12.1",
+    "glob": "^14.0.7",
+    "minimatch": "^11.0.10",
+    "websocket-driver": "^0.8.3"
   }
 }

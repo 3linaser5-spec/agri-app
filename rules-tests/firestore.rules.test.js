@@ -6,7 +6,9 @@ const {
   initializeTestEnvironment,
 } = require('@firebase/rules-unit-testing');
 const {
+  collection,
   doc,
+  getDocs,
   setDoc,
   getDoc,
   updateDoc,
@@ -50,6 +52,13 @@ test.before(async () => {
   });
   await seed('irrigationDesignProjects/p1', project('u1'));
   await seed('irrigationDesignProjects/p1/versions/v1', { owner_id: 'u1', label: 'v1' });
+  await seed('farmTasks/task-1', {
+    owner_id: 'u1', title: 'ري الحقل', notes: 'قبل الغروب',
+    due_at: '2026-12-03T16:00:00.000', repeat: 'none', done: false,
+    reminder_enabled: true, plot_id: null, last_completed_at: null,
+    created_at: '2026-12-01T10:00:00.000', member_uids: ['u1', 'u2'],
+    assigned_to_uid: 'u2', assigned_to_name: 'عامل', assigned_by_uid: 'u1',
+  });
 });
 
 test.after(async () => env.cleanup());
@@ -61,6 +70,14 @@ test('active landscape entitlement can read and update its map alert', async () 
   await assertSucceeds(updateDoc(doc(db, 'users/u1/map_alerts/a1'), {
     status: 'inspected', resolved: false, updated_at: serverTimestamp(),
   }));
+});
+
+test('users cannot delete profile documents directly from the client', async () => {
+  await seed('users/u4', {
+    uid: 'u4', name: 'مستخدم اختبار', phone: '01012345678', createdAt: Timestamp.now(),
+  });
+  const db = await user('u4');
+  await assertFails(deleteDoc(doc(db, 'users/u4')));
 });
 
 test('user without entitlement cannot read notes or alerts', async () => {
@@ -136,17 +153,126 @@ test('member can join only as worker and cannot delete the owner', async () => {
     assigned_sector: '', joined_at: new Date().toISOString(), active: true,
   });
   const db = await user('u2');
-  await assertSucceeds(setDoc(doc(db, 'farm_members/farm-2_u2'), {
+  const member = {
     member_id: 'farm-2_u2', farm_id: 'farm-2', user_id: 'u2',
     user_name: 'عامل', user_phone: '', role: 'worker',
     assigned_sector: '', joined_at: new Date().toISOString(), active: true,
+  };
+  await assertFails(setDoc(doc(db, 'farm_members/farm-2_u2'), member));
+  await seed('farm_invites/JKLM67', {
+    code: 'JKLM67', farm_id: 'farm-2', owner_id: 'u1',
+    farm_name: 'مزرعة 2', location: '',
+    farm_created_at: new Date().toISOString(), active: true,
+    created_at: Timestamp.now(),
+  });
+  await assertFails(getDoc(doc(db, 'farms/farm-2')));
+  await assertFails(getDocs(collection(db, 'farm_invites')));
+  await assertSucceeds(setDoc(doc(db, 'farm_members/farm-2_u2'), {
+    ...member, invite_code: 'JKLM67',
   }));
+  await assertSucceeds(getDoc(doc(db, 'farms/farm-2')));
   await assertFails(setDoc(doc(db, 'farm_members/farm-2_u2-manager'), {
-    member_id: 'farm-2_u2-manager', farm_id: 'farm-2', user_id: 'u2',
-    user_name: 'عامل', user_phone: '', role: 'manager',
-    assigned_sector: '', joined_at: new Date().toISOString(), active: true,
+    ...member, member_id: 'farm-2_u2-manager', role: 'manager',
+    invite_code: 'JKLM67',
   }));
   await assertFails(deleteDoc(doc(db, 'farm_members/farm-2_u1')));
+});
+
+test('legacy team membership requires an unexpired invite tied to the exact site and role', async () => {
+  await seed('farmSites/legacy-site', {
+    owner_id: 'u1', name: 'موقع قديم', governorate: 'أسوان', notes: '',
+    created_at: new Date().toISOString(),
+  });
+  const db = await user('u2');
+  const member = {
+    site_id: 'legacy-site', owner_id: 'u1', member_uid: 'u2',
+    member_name: 'عامل', phone: '', role: 'worker', parent_uid: 'u1',
+    joined_at: new Date().toISOString(), active: true, invite_code: 'ABCD23',
+  };
+  await assertFails(setDoc(doc(db, 'farmMembers/legacy-site_u2'), member));
+  await seed('farmInvites/ABCD23', {
+    code: 'ABCD23', site_id: 'legacy-site', site_name: 'موقع قديم', owner_id: 'u1',
+    role: 'worker', invited_by_uid: 'u1', invited_by_name: 'مالك', parent_uid: 'u1',
+    created_at: new Date().toISOString(), expires_at: '2026-12-20T00:00:00.000Z',
+    expires_at_timestamp: Timestamp.fromDate(new Date(Date.now() + 86400000)),
+  });
+  await assertSucceeds(setDoc(doc(db, 'farmMembers/legacy-site_u2'), member));
+  await assertFails(setDoc(doc(db, 'farmMembers/another-site_u3'), {
+    ...member, site_id: 'another-site', owner_id: 'u1', member_uid: 'u3',
+  }));
+  const ownerDb = await user('u1');
+  const membership = doc(ownerDb, 'farmMembers/legacy-site_u2');
+  await assertSucceeds(updateDoc(membership, { role: 'supervisor' }));
+  await assertFails(updateDoc(membership, { active: false }));
+  await assertFails(updateDoc(membership, { parent_uid: 'u2' }));
+  await assertFails(updateDoc(membership, { role: 'owner' }));
+});
+
+test('existing farms and active memberships remain readable without invite migration', async () => {
+  await seed('farms/farm-old-data', {
+    farm_id: 'farm-old-data', name: 'مزرعة قائمة', location: 'أسوان',
+    owner_id: 'u1', invite_code: 'NPQR23', created_at: new Date().toISOString(),
+  });
+  await seed('farm_members/farm-old-data_u1', {
+    member_id: 'farm-old-data_u1', farm_id: 'farm-old-data', user_id: 'u1',
+    user_name: 'المالك', user_phone: '', role: 'owner',
+    assigned_sector: '', joined_at: new Date().toISOString(), active: true,
+  });
+  await seed('farm_members/farm-old-data_u3', {
+    member_id: 'farm-old-data_u3', farm_id: 'farm-old-data', user_id: 'u3',
+    user_name: 'عضو قديم', user_phone: '', role: 'worker',
+    assigned_sector: 'القطاع الشرقي', joined_at: new Date().toISOString(), active: true,
+  });
+  await seed('farmSites/site-old-data', {
+    owner_id: 'u1', name: 'موقع قديم', governorate: 'أسوان', notes: '',
+    created_at: new Date().toISOString(),
+  });
+  await seed('farmMembers/site-old-data_u3', {
+    site_id: 'site-old-data', owner_id: 'u1', member_uid: 'u3',
+    member_name: 'عضو قديم', role: 'worker', parent_uid: 'u1',
+    joined_at: new Date().toISOString(), active: true,
+  });
+
+  const db = await user('u3');
+  await assertSucceeds(getDoc(doc(db, 'farms/farm-old-data')));
+  await assertSucceeds(getDoc(doc(db, 'farm_members/farm-old-data_u3')));
+  await assertSucceeds(getDoc(doc(db, 'farmMembers/site-old-data_u3')));
+});
+
+test('task members can update task progress but cannot add readers or modify protected fields', async () => {
+  const db = await user('u2');
+  const task = doc(db, 'farmTasks/task-1');
+  await assertSucceeds(updateDoc(task, {
+    done: true, last_completed_at: '2026-12-03T12:00:00.000',
+  }));
+  await assertSucceeds(updateDoc(task, {
+    due_at: '2026-12-04T16:00:00.000', notes: 'تأجيل بسبب الطقس',
+  }));
+  await assertFails(updateDoc(task, { member_uids: ['u1', 'u2', 'u3'] }));
+  await assertFails(updateDoc(task, { title: 'عنوان جديد' }));
+  await assertFails(updateDoc(task, { assigned_to_uid: 'u3' }));
+  await assertFails(updateDoc(task, { created_at: 'tampered' }));
+  await assertFails(getDoc(doc(await user('u3'), 'farmTasks/task-1')));
+});
+
+test('task owner can change assignment while preserving task owner and creation time', async () => {
+  const db = await user('u1');
+  await assertSucceeds(updateDoc(doc(db, 'farmTasks/task-1'), {
+    assigned_to_uid: 'u3', assigned_to_name: 'مشرف',
+    assigned_by_uid: 'u1', member_uids: ['u1', 'u3'],
+  }));
+});
+
+test('satellite owners cannot delete quota-managed fields or server-generated results directly', async () => {
+  await seed('service_entitlements/u1/services/satellite_monitoring', { status: 'active' });
+  await seed('users/u1/satellite_fields/field-1', { name: 'حقل', area_m2: 1000 });
+  await seed('users/u1/satellite_fields/field-1/analysis_runs/run-1', { status: 'completed' });
+  await seed('users/u1/satellite_fields/field-1/analysis_runs/run-1/observations/obs-1', { ndvi: 0.7 });
+  const db = await user('u1');
+  await assertSucceeds(getDoc(doc(db, 'users/u1/satellite_fields/field-1')));
+  await assertFails(deleteDoc(doc(db, 'users/u1/satellite_fields/field-1')));
+  await assertFails(deleteDoc(doc(db, 'users/u1/satellite_fields/field-1/analysis_runs/run-1')));
+  await assertFails(deleteDoc(doc(db, 'users/u1/satellite_fields/field-1/analysis_runs/run-1/observations/obs-1')));
 });
 
 test('inactive member cannot create a farm activity', async () => {

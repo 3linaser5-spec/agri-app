@@ -5,6 +5,7 @@ enum OfflineOperationType { set, update, delete }
 
 /// عملية كتابة مؤجلة تُنفَّذ عند رجوع الإنترنت.
 class OfflineOperation {
+  final String? userId;
   final String collection;
   final String docId;
   final OfflineOperationType type;
@@ -12,6 +13,7 @@ class OfflineOperation {
   final DateTime createdAt;
 
   const OfflineOperation({
+    this.userId,
     required this.collection,
     required this.docId,
     required this.type,
@@ -20,6 +22,7 @@ class OfflineOperation {
   });
 
   Map<String, dynamic> toMap() => {
+        'user_id': userId,
         'collection': collection,
         'doc_id': docId,
         'type': type.name,
@@ -38,6 +41,7 @@ class OfflineOperation {
     );
     final data = raw['data'];
     return OfflineOperation(
+      userId: raw['user_id']?.toString(),
       collection: collection,
       docId: docId,
       type: type,
@@ -59,15 +63,40 @@ class OfflineOutbox {
 
   bool get isEmpty => operations.isEmpty;
 
-  /// إضافة عملية؛ آخر كتابة لنفس المستند تستبدل السابقة، والحذف يلغي أي
-  /// كتابة سابقة لنفس المستند.
+  /// إضافة عملية مع الحفاظ على ترتيب الحذف والكتابة لكل مستند. يحاكي set
+  /// استبدال المستند، بينما يدمج update حقوله كما يفعل Firestore.
   void add(OfflineOperation operation) {
-    operations.removeWhere((item) =>
+    final matches = (OfflineOperation item) =>
+        item.userId == operation.userId &&
         item.collection == operation.collection &&
-        item.docId == operation.docId);
-    if (operation.type != OfflineOperationType.delete) {
+        item.docId == operation.docId;
+    if (operation.type == OfflineOperationType.delete) {
+      operations.removeWhere(matches);
       operations.add(operation);
+      return;
     }
+
+    if (operation.type == OfflineOperationType.set) {
+      operations.removeWhere(matches);
+      operations.add(operation);
+      return;
+    }
+
+    final previousIndex = operations.lastIndexWhere(matches);
+    if (previousIndex >= 0 &&
+        operations[previousIndex].type != OfflineOperationType.delete) {
+      final previous = operations[previousIndex];
+      operations[previousIndex] = OfflineOperation(
+        userId: operation.userId,
+        collection: operation.collection,
+        docId: operation.docId,
+        type: previous.type,
+        data: {...?previous.data, ...?operation.data},
+        createdAt: operation.createdAt,
+      );
+      return;
+    }
+    operations.add(operation);
   }
 
   void removeAt(int index) {

@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import '../calculators/calculator_hub_screen.dart';
 import '../calculators/nutrient_calculator_screen.dart';
 import '../farm/crop_log_screen.dart';
-import '../farm/farm_sites_screen.dart';
 import '../farm/farm_tasks_screen.dart';
 import '../farm/farm_dashboard_screen.dart';
 import '../farm/my_farm_screen.dart';
@@ -120,10 +119,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                     _buildActionItem(Icons.grass, 'سجل المحاصيل', const Color(0xFF65A30D), () {
                       Navigator.pop(context);
                       Navigator.push(context, MaterialPageRoute(builder: (_) => const CropLogScreen()));
-                    }),
-                    _buildActionItem(Icons.map, 'مزارعي وقطع الأرض', const Color(0xFF0D9488), () {
-                      Navigator.pop(context);
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const FarmSitesScreen()));
                     }),
                     _buildActionItem(Icons.agriculture, 'إدارة المزارع', const Color(0xFF047857), () {
                       Navigator.pop(context);

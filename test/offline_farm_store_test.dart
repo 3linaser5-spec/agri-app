@@ -4,11 +4,13 @@ import 'package:agri_app/services/offline_outbox.dart';
 
 void main() {
   OfflineOperation operation({
+    String userId = 'user-1',
     String docId = 'doc-1',
     OfflineOperationType type = OfflineOperationType.set,
     Map<String, dynamic>? data,
   }) =>
       OfflineOperation(
+        userId: userId,
         collection: 'farmTasks',
         docId: docId,
         type: type,
@@ -16,19 +18,52 @@ void main() {
         createdAt: DateTime(2026, 11, 26, 10),
       );
 
-  test('keeps the latest write for the same document', () {
+  test('a later set replaces the earlier document payload', () {
     final outbox = OfflineOutbox()
-      ..add(operation(data: {'title': 'قديم'}))
+      ..add(operation(data: {'title': 'قديم', 'notes': 'ملاحظة'}))
       ..add(operation(data: {'title': 'جديد'}));
     expect(outbox.length, 1);
     expect(outbox.operations.single.data!['title'], 'جديد');
+    expect(outbox.operations.single.data!.containsKey('notes'), isFalse);
   });
 
-  test('a delete cancels any pending write for that document', () {
+  test('updates merge into a queued set without losing earlier set fields', () {
+    final outbox = OfflineOutbox()
+      ..add(operation(data: {'title': 'ري', 'notes': 'ملاحظة'}))
+      ..add(operation(type: OfflineOperationType.update, data: {'done': true}));
+    expect(outbox.length, 1);
+    expect(outbox.operations.single.type, OfflineOperationType.set);
+    expect(outbox.operations.single.data, {
+      'title': 'ري',
+      'notes': 'ملاحظة',
+      'done': true,
+    });
+  });
+
+  test('delete remains queued after superseding pending writes for that document', () {
     final outbox = OfflineOutbox()
       ..add(operation())
       ..add(operation(type: OfflineOperationType.delete));
-    expect(outbox.isEmpty, isTrue);
+    expect(outbox.length, 1);
+    expect(outbox.operations.single.type, OfflineOperationType.delete);
+  });
+
+  test('a write after a queued delete stays after the tombstone', () {
+    final outbox = OfflineOutbox()
+      ..add(operation(type: OfflineOperationType.delete))
+      ..add(operation(data: {'title': 'بعد الحذف'}));
+    expect(outbox.length, 2);
+    expect(outbox.operations.first.type, OfflineOperationType.delete);
+    expect(outbox.operations.last.type, OfflineOperationType.set);
+  });
+
+  test('operations for separate account queues never coalesce', () {
+    final outbox = OfflineOutbox()
+      ..add(operation(userId: 'user-1', data: {'title': 'خاص بالأول'}))
+      ..add(operation(userId: 'user-2', data: {'title': 'خاص بالثاني'}));
+    expect(outbox.length, 2);
+    expect(outbox.operations.first.userId, 'user-1');
+    expect(outbox.operations.last.userId, 'user-2');
   });
 
   test('operations on different documents are all kept', () {
@@ -59,8 +94,9 @@ void main() {
         data: {'done': true},
       ));
     final restored = OfflineOutbox.decode(outbox.encode());
-    expect(restored.length, 2);
+    expect(restored.length, 3);
     expect(restored.operations.first.data!['title'], 'ري');
+    expect(restored.operations[1].type, OfflineOperationType.delete);
     expect(restored.operations.last.type, OfflineOperationType.update);
     expect(restored.operations.last.data!['done'], true);
 

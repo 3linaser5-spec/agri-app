@@ -175,6 +175,17 @@ class FarmService {
   static CollectionReference<Map<String, dynamic>> get _activities =>
       _db.collection(activitiesCollection);
 
+  static Map<String, dynamic> _farmInvitePayload(Farm farm) => {
+        'code': farm.inviteCode,
+        'farm_id': farm.farmId,
+        'owner_id': farm.ownerId,
+        'farm_name': farm.name,
+        'location': farm.location,
+        'farm_created_at': farm.createdAt.toIso8601String(),
+        'active': true,
+        'created_at': FieldValue.serverTimestamp(),
+      };
+
   /// إنشاء مزرعة جديدة + عضوية المالك. يحتاج إنترنت واستحقاق نشط.
   static Future<FarmActionResult> createFarm({
     required String name,
@@ -195,16 +206,8 @@ class FarmService {
 
     try {
       final farmRef = _farms.doc();
-      var code = Farm.generateInviteCode();
-      // كود فريد: نعيد التوليد لو مستخدم (احتمال ضعيف جدًا).
-      for (var attempt = 0; attempt < 5; attempt++) {
-        final existing = await _farms
-            .where('invite_code', isEqualTo: code)
-            .limit(1)
-            .get();
-        if (existing.docs.isEmpty) break;
-        code = Farm.generateInviteCode();
-      }
+      // يحتفظ الرمز بسرّيته في سجل منفصل لا يسمح باستعراض جميع الدعوات.
+      final code = Farm.generateInviteCode();
 
       final now = DateTime.now();
       final farm = Farm(
@@ -227,7 +230,8 @@ class FarmService {
 
       final batch = _db.batch()
         ..set(farmRef, farm.toMap())
-        ..set(_members.doc(member.memberId), member.toMap());
+        ..set(_members.doc(member.memberId), member.toMap())
+        ..set(_db.collection('farm_invites').doc(code), _farmInvitePayload(farm));
       await batch.commit();
       await registerForFarmNotifications();
       return FarmActionResult.success(farm: farm, member: member);
@@ -339,12 +343,28 @@ class FarmService {
 
     Farm? farm;
     try {
-      final result =
-          await _farms.where('invite_code', isEqualTo: code).limit(1).get();
-      if (result.docs.isEmpty) {
+      final result = await _db.collection('farm_invites').doc(code).get();
+      final invite = result.data();
+      if (!result.exists || invite == null || invite['active'] != true ||
+          invite['code'] != code) {
         return const FarmActionResult.failure(FarmFailure.invalidCode);
       }
-      farm = Farm.fromMap(result.docs.first.id, result.docs.first.data());
+      final farmId = invite['farm_id']?.toString() ?? '';
+      final ownerId = invite['owner_id']?.toString() ?? '';
+      if (farmId.isEmpty || ownerId.isEmpty) {
+        return const FarmActionResult.failure(FarmFailure.invalidCode);
+      }
+      farm = Farm(
+        farmId: farmId,
+        name: invite['farm_name']?.toString() ?? 'مزرعة بدون اسم',
+        location: invite['location']?.toString() ?? '',
+        ownerId: ownerId,
+        inviteCode: code,
+        createdAt: DateTime.tryParse(
+              invite['farm_created_at']?.toString() ?? '',
+            ) ??
+            DateTime.now(),
+      );
     } catch (error) {
       debugPrint('تعذر قراءة المزرعة بالكود: $error');
       return const FarmActionResult.failure(FarmFailure.offline);
@@ -370,12 +390,12 @@ class FarmService {
       joinedAt: DateTime.now(),
     );
     try {
-      await OfflineFarmStore.write(
-        collection: membersCollection,
-        docId: docId,
-        type: OfflineOperationType.set,
-        data: member.toMap(),
-      );
+      // الانضمام قرار صلاحيات؛ لا نضعه في طابور محلي كي لا يظهر كعضوية
+      // مؤكدة قبل أن يتحقق Firestore من رمز الدعوة.
+      await _members.doc(docId).set({
+        ...member.toMap(),
+        'invite_code': code,
+      });
       await registerForFarmNotifications();
     } catch (error) {
       debugPrint('تعذر حفظ العضوية: $error');
@@ -429,13 +449,30 @@ class FarmService {
       return const FarmActionResult.failure(FarmFailure.notAllowed);
     }
     try {
+      if (!await OfflineFarmStore.hasInternet()) {
+        return const FarmActionResult.failure(FarmFailure.offline);
+      }
       final code = Farm.generateInviteCode();
-      await OfflineFarmStore.write(
-        collection: farmsCollection,
-        docId: farm.farmId,
-        type: OfflineOperationType.update,
-        data: {'invite_code': code},
-      );
+      final farmRef = _farms.doc(farm.farmId);
+      final batch = _db.batch()
+        ..update(farmRef, {'invite_code': code})
+        ..set(_db.collection('farm_invites').doc(code),
+            _farmInvitePayload(farm.copyWith(inviteCode: code)));
+
+      // حذف الرمز السابق عند وجوده، مع إبقاء المزارع التي أُنشئت قبل سجل
+      // farm_invites سليمة؛ تدوير الرمز ينشئ لها سجل دعوة جديدًا.
+      try {
+        final oldInvite = await _db
+            .collection('farm_invites')
+            .doc(farm.inviteCode)
+            .get();
+        if (oldInvite.exists && oldInvite.data()?['farm_id'] == farm.farmId) {
+          batch.delete(oldInvite.reference);
+        }
+      } catch (_) {
+        // الرمز القديم قد يكون من إصدار سابق ولم يكن له مستند منفصل.
+      }
+      await batch.commit();
       return FarmActionResult.success(farm: farm.copyWith(inviteCode: code));
     } catch (error) {
       debugPrint('تعذر تجديد كود الدعوة: $error');
