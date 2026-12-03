@@ -138,6 +138,7 @@ class FarmTeamService {
   }) async {
     final uid = _uid;
     if (uid == null || role == FarmRole.owner) return null;
+    if (!await OfflineFarmStore.hasInternet()) return null;
     final code = FarmInvite.generateCode();
     final now = DateTime.now();
     final invite = FarmInvite(
@@ -152,12 +153,12 @@ class FarmTeamService {
       createdAt: now,
       expiresAt: now.add(const Duration(days: FarmInvite.validDays)),
     );
-    await OfflineFarmStore.write(
-      collection: invitesCollection,
-      docId: code,
-      type: OfflineOperationType.set,
-      data: invite.toMap(),
-    );
+    await _collection(invitesCollection).doc(code).set({
+      ...invite.toMap(),
+      // حقل Timestamp منفصل لقواعد Firestore؛ تبقى expires_at النصية
+      // للتوافق مع التخزين المحلي والنماذج القديمة.
+      'expires_at_timestamp': Timestamp.fromDate(invite.expiresAt),
+    });
     return invite;
   }
 
@@ -168,6 +169,9 @@ class FarmTeamService {
     final code = FarmInvite.normalizeCode(rawCode);
     if (!FarmInvite.isWellFormed(code)) {
       return const FarmJoinResult.failure(FarmJoinFailure.invalidCode);
+    }
+    if (!await OfflineFarmStore.hasInternet()) {
+      return const FarmJoinResult.failure(FarmJoinFailure.offline);
     }
 
     FarmInvite invite;
@@ -210,12 +214,11 @@ class FarmTeamService {
       joinedAt: DateTime.now(),
     );
     try {
-      await OfflineFarmStore.write(
-        collection: membersCollection,
-        docId: docId,
-        type: OfflineOperationType.set,
-        data: member.toMap(),
-      );
+      // العضوية صلاحية خادمية وليست كتابة مؤجلة؛ ننتظر تأكيد Firestore.
+      await _collection(membersCollection).doc(docId).set({
+        ...member.toMap(),
+        'invite_code': code,
+      });
     } catch (error) {
       debugPrint('تعذر حفظ العضوية: $error');
       return const FarmJoinResult.failure(FarmJoinFailure.unknown);

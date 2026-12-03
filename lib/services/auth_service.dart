@@ -175,36 +175,12 @@ class AuthService {
     }
   }
 
-  /// حذف الحساب نهائيًا: تأكيد كلمة المرور، حذف ملف المستخدم، ثم حساب الدخول.
-  /// حذف المستندات الفرعية (تصاميم الري، أجهزة الطقس) يحتاج Cloud Function
-  /// بصلاحيات إدارية؛ هنا نحذف ما يسمح به العميل ويترك الباقي بلا صاحب.
-  Future<String?> deleteAccount({required String password}) async {
-    final user = _auth.currentUser;
-    if (user == null) return 'سجّل الدخول أولاً.';
-    final email = user.email;
-    if (email == null) return 'تعذر التحقق من الحساب الحالي.';
-    try {
-      await user.reauthenticateWithCredential(
-        EmailAuthProvider.credential(email: email, password: password),
-      );
-    } on FirebaseAuthException catch (e) {
-      return _mapError(e.code);
-    } catch (_) {
-      return 'حدث خطأ غير متوقع، حاول مرة أخرى.';
-    }
-    try {
-      await _db.collection('users').doc(user.uid).delete();
-    } catch (_) {
-      return 'تعذر حذف بيانات الحساب. تحقق من الاتصال وحاول مرة أخرى.';
-    }
-    try {
-      await user.delete();
-      return null;
-    } on FirebaseAuthException catch (e) {
-      return _mapError(e.code);
-    } catch (_) {
-      return 'تعذر حذف الحساب، حاول مرة أخرى.';
-    }
+  /// الحذف متوقف عمدًا حتى تنفذه وظيفة خادمية تتحقق من الملكية وتزيل
+  /// البيانات الشخصية دون حذف مزرعة أو عضوية أو سجل مشترك لمستخدم آخر.
+  Future<String?> deleteAccount() async {
+    if (_auth.currentUser == null) return 'سجّل الدخول أولاً.';
+    return 'حذف الحساب متوقف مؤقتًا لحماية المزارع والمهام والعضويات المشتركة. '
+        'لم يتم حذف أي بيانات. يلزم أولًا إعداد نقل ملكية وتنظيف خادمي آمن.';
   }
 
   // دالة تسجيل الخروج

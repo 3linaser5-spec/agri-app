@@ -186,6 +186,9 @@ export const saveSatelliteField = onCall(
     const db = getFirestore(); const userRef = db.collection('users').doc(uid); const fieldRef = userRef.collection('satellite_fields').doc(fieldId);
     await db.runTransaction(async (transaction) => {
       const userSnapshot = await transaction.get(userRef); const oldField = await transaction.get(fieldRef);
+      if (oldField.get('deletion_state') === 'deleting') {
+        throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه، ولا يمكن تعديله الآن.');
+      }
       const account = readAreaAccount(userSnapshot.data() ?? {});
       const oldArea = oldField.exists && typeof oldField.get('area_m2') === 'number' ? areaFeddanFromSquareMeters(oldField.get('area_m2')) : 0;
       let decision;
@@ -196,6 +199,92 @@ export const saveSatelliteField = onCall(
       transaction.create(db.collection('admin_audit_logs').doc(), { ...auditEntry(oldField.exists ? 'satellite_field_updated' : 'satellite_field_created', uid, fieldId, { area_feddan: areaFeddanFromSquareMeters(areaM2), used_area_feddan: decision.nextUsedAreaFeddan }), createdAt: FieldValue.serverTimestamp() });
     });
     return { saved: true, area_m2: areaM2, area_feddan: areaFeddanFromSquareMeters(areaM2) };
+  },
+);
+
+async function deleteRefsInBatches(
+  refs: FirebaseFirestore.DocumentReference[],
+): Promise<void> {
+  for (let offset = 0; offset < refs.length; offset += 400) {
+    const batch = getFirestore().batch();
+    for (const ref of refs.slice(offset, offset + 400)) batch.delete(ref);
+    await batch.commit();
+  }
+}
+
+export const deleteSatelliteField = onCall(
+  { region: 'europe-west1', enforceAppCheck: true, timeoutSeconds: 540 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError('unauthenticated', 'سجّل الدخول أولًا.');
+    if (!isRecord(request.data) || !safeFieldId(request.data['fieldId'])) {
+      throw new HttpsError('invalid-argument', 'معرّف الحقل غير صالح.');
+    }
+
+    const db = getFirestore();
+    const fieldId = request.data['fieldId'];
+    const userRef = db.collection('users').doc(uid);
+    const fieldRef = userRef.collection('satellite_fields').doc(fieldId);
+    await db.runTransaction(async (transaction) => {
+      const userSnapshot = await transaction.get(userRef);
+      const fieldSnapshot = await transaction.get(fieldRef);
+      if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') return;
+
+      const areaM2 = fieldSnapshot.get('area_m2');
+      if (typeof areaM2 !== 'number' || !Number.isFinite(areaM2) || areaM2 < 0) {
+        throw new HttpsError('failed-precondition', 'تعذر تسوية مساحة الحقل بأمان. تواصل مع الأدمن.');
+      }
+      let nextUsedArea: number;
+      try {
+        const account = readAreaAccount(userSnapshot.data() ?? {});
+        nextUsedArea = releaseArea(account, areaFeddanFromSquareMeters(areaM2));
+      } catch {
+        throw new HttpsError('failed-precondition', 'تعذر تسوية حصة المساحة بأمان. تواصل مع الأدمن.');
+      }
+
+      transaction.update(fieldRef, {
+        deletion_state: 'deleting',
+        deletion_started_at: FieldValue.serverTimestamp(),
+      });
+      if (userSnapshot.exists) {
+        transaction.set(userRef, {
+          used_area_feddan: nextUsedArea,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      }
+      transaction.create(db.collection('admin_audit_logs').doc(), {
+        ...auditEntry('satellite_field_deleted', uid, fieldId, {
+          area_feddan: areaFeddanFromSquareMeters(areaM2),
+          used_area_feddan: nextUsedArea,
+        }),
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    // The marker blocks new analyses and is checked transactionally by result writers.
+    // recursiveDelete removes notes, runs, observations, and every nested subcollection.
+    await db.recursiveDelete(fieldRef);
+
+    const alertSnapshot = await userRef.collection('map_alerts')
+      .where('field_id', '==', fieldId).get();
+    await deleteRefsInBatches(alertSnapshot.docs.map((document) => document.ref));
+
+    // Jobs are keyed globally by runId, so remove this user's jobs and their private provenance.
+    const jobs = await db.collection('hls_analysis_jobs').where('uid', '==', uid).get();
+    const fieldJobs = jobs.docs.filter((job) => job.get('fieldId') === fieldId);
+    const refsByPath = new Map<string, FirebaseFirestore.DocumentReference>();
+    for (const job of fieldJobs) {
+      refsByPath.set(job.ref.path, job.ref);
+      const provenanceRef = db.collection('admin_analysis_provenance').doc(job.id);
+      refsByPath.set(provenanceRef.path, provenanceRef);
+    }
+    const provenance = await db.collection('admin_analysis_provenance')
+      .where('uid', '==', uid).get();
+    for (const document of provenance.docs) {
+      if (document.get('fieldId') === fieldId) refsByPath.set(document.ref.path, document.ref);
+    }
+    await deleteRefsInBatches([...refsByPath.values()]);
+    return { deleted: true, fieldId };
   },
 );
 
@@ -396,27 +485,42 @@ async function markRunFailed(
   message: string = SAFE_FAILURE_ARABIC,
 ): Promise<void> {
   const db = getFirestore();
+  const fieldRef = db.collection('users').doc(uid)
+    .collection('satellite_fields').doc(fieldId);
   const runRef = db.collection('users').doc(uid)
     .collection('satellite_fields').doc(fieldId)
     .collection('analysis_runs').doc(runId);
-  await Promise.allSettled([
-    runRef.set({
-      status: 'failed',
-      errorArabic: message,
-      error_message: message,
-      updatedAt: FieldValue.serverTimestamp(),
-      updated_at: FieldValue.serverTimestamp(),
-    }, { merge: true }),
-    db.collection('hls_analysis_jobs').doc(runId).set({
-      status: 'failed',
-      updatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true }),
-  ]);
+  try {
+    await db.runTransaction(async (transaction) => {
+      const fieldSnapshot = await transaction.get(fieldRef);
+      if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') return;
+      transaction.set(runRef, {
+        status: 'failed',
+        errorArabic: message,
+        error_message: message,
+        updatedAt: FieldValue.serverTimestamp(),
+        updated_at: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      transaction.set(db.collection('hls_analysis_jobs').doc(runId), {
+        status: 'failed',
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    });
+  } catch {
+    // A concurrent deletion must never be undone by a late worker failure callback.
+  }
 }
 
-async function claimJob(jobRef: FirebaseFirestore.DocumentReference): Promise<boolean> {
+async function claimJob(
+  jobRef: FirebaseFirestore.DocumentReference,
+  fieldRef: FirebaseFirestore.DocumentReference,
+): Promise<boolean> {
   const db = getFirestore();
   return db.runTransaction(async (transaction) => {
+    const fieldSnapshot = await transaction.get(fieldRef);
+    if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') {
+      throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ لا يمكن متابعة التحليل.');
+    }
     const snapshot = await transaction.get(jobRef);
     if (!snapshot.exists) return false;
     const data = snapshot.data() ?? {};
@@ -546,9 +650,14 @@ async function writeCompletedObservations(
     };
   });
 
-  for (let offset = 0; offset < merged.length; offset += 350) {
-    const batch = db.batch();
-    for (const observation of merged.slice(offset, offset + 350)) {
+  const fieldRef = db.collection('users').doc(uid)
+    .collection('satellite_fields').doc(fieldId);
+  const writes: Array<{
+    ref: FirebaseFirestore.DocumentReference;
+    data: FirebaseFirestore.DocumentData;
+    merge: boolean;
+  }> = [];
+  for (const observation of merged) {
       const { date } = observation;
       const metrics: Record<string, number> = {};
       const bands: Record<string, number> = {};
@@ -577,7 +686,7 @@ async function writeCompletedObservations(
           ...(fmask === undefined ? {} : { fmask }),
         };
       });
-      batch.set(observationsRef.doc(date), {
+      writes.push({ ref: observationsRef.doc(date), data: {
         date,
         metrics,
         bands,
@@ -604,11 +713,11 @@ async function writeCompletedObservations(
         metricSummaries: observation.metrics,
         createdAt: FieldValue.serverTimestamp(),
         created_at: FieldValue.serverTimestamp(),
-      });
+      }, merge: false });
       for (const alert of observation.alertDetails) {
         if (alert.latitude === null || alert.longitude === null) continue;
         const alertId = `${runId}_${date}_${alert.code}`.replace(/[^A-Za-z0-9_-]/g, '_');
-        batch.set(db.collection('users').doc(uid).collection('map_alerts').doc(alertId), {
+        writes.push({ ref: db.collection('users').doc(uid).collection('map_alerts').doc(alertId), data: {
           field_id: fieldId,
           run_id: runId,
           date,
@@ -622,10 +731,22 @@ async function writeCompletedObservations(
           resolved: false,
           created_at: FieldValue.serverTimestamp(),
           updated_at: FieldValue.serverTimestamp(),
-        }, { merge: true });
+        }, merge: true });
       }
-    }
-    await batch.commit();
+  }
+
+  for (let offset = 0; offset < writes.length; offset += 350) {
+    const chunk = writes.slice(offset, offset + 350);
+    await db.runTransaction(async (transaction) => {
+      const fieldSnapshot = await transaction.get(fieldRef);
+      if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') {
+        throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ تم إيقاف حفظ النتائج.');
+      }
+      for (const write of chunk) {
+        if (write.merge) transaction.set(write.ref, write.data, { merge: true });
+        else transaction.set(write.ref, write.data);
+      }
+    });
   }
 }
 
@@ -644,7 +765,9 @@ async function finishTask(
   const runRef = db.collection('users').doc(uid)
     .collection('satellite_fields').doc(fieldId)
     .collection('analysis_runs').doc(runId);
-  const claim = await claimJob(jobRef);
+  const fieldRef = db.collection('users').doc(uid)
+    .collection('satellite_fields').doc(fieldId);
+  const claim = await claimJob(jobRef, fieldRef);
   if (!claim) {
     const latest = await runRef.get();
     const latestStatus = safeRunStatus(latest.get('status'));
@@ -667,14 +790,18 @@ async function finishTask(
       throw new HttpsError('failed-precondition', SAFE_FAILURE_ARABIC);
     }
     if (!isRemoteDone(remoteStatus)) {
-      await Promise.all([
-        runRef.set({ status: remoteStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true }),
-        jobRef.set({
+      await db.runTransaction(async (transaction) => {
+        const fieldSnapshot = await transaction.get(fieldRef);
+        if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') {
+          throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ تم إيقاف التحليل.');
+        }
+        transaction.set(runRef, { status: remoteStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        transaction.set(jobRef, {
           status: 'pending',
           lockUntil: 0,
           updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true }),
-      ]);
+        }, { merge: true });
+      });
       return { runId, status: 'pending' };
     }
 
@@ -732,8 +859,12 @@ async function finishTask(
       }
       return sum + validIds.size;
     }, 0);
-    await Promise.all([
-      runRef.set({
+    await db.runTransaction(async (transaction) => {
+      const fieldSnapshot = await transaction.get(fieldRef);
+      if (!fieldSnapshot.exists || fieldSnapshot.get('deletion_state') === 'deleting') {
+        throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ تم إيقاف حفظ النتائج.');
+      }
+      transaction.set(runRef, {
         status: 'completed',
         sentinel2_10m_status: sentinel2Status,
         sentinel2_10m_error_message: sentinel2ErrorArabic,
@@ -753,15 +884,19 @@ async function finishTask(
         completed_at: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
         updated_at: FieldValue.serverTimestamp(),
-      }, { merge: true }),
-      db.collection('admin_analysis_provenance').doc(runId).set({ uid, fieldId, runId, providers: internalProvenance(true, sentinel2Observations.length > 0), updatedAt: FieldValue.serverTimestamp() }, { merge: true }),
-      jobRef.set({
+      }, { merge: true });
+      transaction.set(db.collection('admin_analysis_provenance').doc(runId), {
+        uid, fieldId, runId,
+        providers: internalProvenance(true, sentinel2Observations.length > 0),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      transaction.set(jobRef, {
         status: 'completed',
         lockUntil: 0,
         completedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true }),
-    ]);
+      }, { merge: true });
+    });
     return { runId, status: 'completed', sentinel2Status };
   } catch (error) {
     await markRunFailed(uid, fieldId, runId);
@@ -809,6 +944,9 @@ export const requestHlsCropAnalysis = onCall(
       .collection('satellite_fields').doc(fieldId);
     const fieldSnapshot = await fieldRef.get();
     if (!fieldSnapshot.exists) throw new HttpsError('not-found', 'الحقل المطلوب غير موجود.');
+    if (fieldSnapshot.get('deletion_state') === 'deleting') {
+      throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه.');
+    }
     let samplePoints: HlsPoint[];
     try {
       samplePoints = sampleHlsPoints(getFieldPolygon(fieldSnapshot.data() ?? {}));
@@ -822,8 +960,12 @@ export const requestHlsCropAnalysis = onCall(
     const runId = db.collection('hls_analysis_jobs').doc().id;
     const runRef = fieldRef.collection('analysis_runs').doc(runId);
     const jobRef = db.collection('hls_analysis_jobs').doc(runId);
-    await Promise.all([
-      runRef.create({
+    await db.runTransaction(async (transaction) => {
+      const currentField = await transaction.get(fieldRef);
+      if (!currentField.exists || currentField.get('deletion_state') === 'deleting') {
+        throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ لم يتم إنشاء طلب التحليل.');
+      }
+      transaction.create(runRef, {
         status: 'pending',
         sentinel2_10m_status: 'pending',
         requestedStartDate: request.data['startDate'],
@@ -837,16 +979,16 @@ export const requestHlsCropAnalysis = onCall(
         sample_point_count: samplePoints.length,
         sources: ['hls', 'sentinel2'],
         created_at: FieldValue.serverTimestamp(),
-      }),
-      jobRef.create({
+      });
+      transaction.create(jobRef, {
         uid,
         fieldId,
         runId,
         samplePoints,
         status: 'starting',
         createdAt: FieldValue.serverTimestamp(),
-      }),
-    ]);
+      });
+    });
 
     try {
       const token = await getEarthdataToken(
@@ -860,11 +1002,17 @@ export const requestHlsCropAnalysis = onCall(
       });
       const nasaTaskId = getTaskId(task);
       if (!nasaTaskId || nasaTaskId.length > 256) throw new Error('Invalid AppEEARS task response');
-      await jobRef.set({
-        nasaTaskId,
-        status: 'pending',
-        startedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
+      await db.runTransaction(async (transaction) => {
+        const currentField = await transaction.get(fieldRef);
+        if (!currentField.exists || currentField.get('deletion_state') === 'deleting') {
+          throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه؛ لم يتم حفظ طلب المصدر.');
+        }
+        transaction.set(jobRef, {
+          nasaTaskId,
+          status: 'pending',
+          startedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      });
       return { runId, status: 'pending', samplePointCount: samplePoints.length };
     } catch (error) {
       await markRunFailed(uid, fieldId, runId);
@@ -904,6 +1052,9 @@ export const getHlsCropAnalysisStatus = onCall(
       .collection('satellite_fields').doc(fieldId);
     const fieldSnapshot = await fieldRef.get();
     if (!fieldSnapshot.exists) throw new HttpsError('not-found', 'الحقل المطلوب غير موجود.');
+    if (fieldSnapshot.get('deletion_state') === 'deleting') {
+      throw new HttpsError('failed-precondition', 'الحقل جارٍ حذفه.');
+    }
     const runRef = fieldRef.collection('analysis_runs').doc(runId);
     const runSnapshot = await runRef.get();
     if (!runSnapshot.exists) throw new HttpsError('not-found', 'طلب التحليل غير موجود.');

@@ -8,6 +8,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { buildWeatherPushAlerts, type WeatherPushAlert } from './weather-alerts';
 import { parseWeatherDeviceRegistration } from './weather-device';
 import {
+  deleteSatelliteField,
   getHlsCropAnalysisStatus,
   requestHlsCropAnalysis,
   saveSatelliteField,
@@ -16,6 +17,7 @@ import {
 import { onFarmActivityCreated } from './farm-notifications';
 
 export {
+  deleteSatelliteField,
   getHlsCropAnalysisStatus,
   onFarmActivityCreated,
   requestHlsCropAnalysis,
