@@ -77,7 +77,16 @@ class OfflineOutbox {
     }
 
     if (operation.type == OfflineOperationType.set) {
-      operations.removeWhere(matches);
+      final lastDeleteIndex = operations.lastIndexWhere(
+        (item) => matches(item) && item.type == OfflineOperationType.delete,
+      );
+      if (lastDeleteIndex >= 0) {
+        for (var index = operations.length - 1; index > lastDeleteIndex; index--) {
+          if (matches(operations[index])) operations.removeAt(index);
+        }
+      } else {
+        operations.removeWhere(matches);
+      }
       operations.add(operation);
       return;
     }

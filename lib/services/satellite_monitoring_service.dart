@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/satellite_monitoring_model.dart';
@@ -35,6 +38,72 @@ class SatelliteMonitoringService {
     String runId,
   ) =>
       _runs(uid, fieldId).doc(runId).collection('observations');
+
+  static Future<String> uploadScoutingPhoto({
+    required String fieldId,
+    required String routeId,
+    required String sampleId,
+    required File image,
+  }) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('سجّل الدخول لرفع صورة المعاينة.');
+    final bytes = await image.length();
+    if (bytes == 0 || bytes > 5 * 1024 * 1024) {
+      throw ArgumentError('حجم الصورة يجب أن يكون أقل من 5 ميجابايت.');
+    }
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(fieldId) ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(routeId)) {
+      throw ArgumentError('معرّف الحقل أو جولة التفقد غير صالح.');
+    }
+    final safeSampleId = sampleId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    if (safeSampleId.isEmpty || safeSampleId.length > 80) {
+      throw ArgumentError('معرّف نقطة المعاينة غير صالح.');
+    }
+    final reference = FirebaseStorage.instance.ref(
+      'users/$uid/satellite_fields/$fieldId/scouting_routes/$routeId/'
+      'checkpoints/$safeSampleId/${DateTime.now().microsecondsSinceEpoch}.jpg',
+    );
+    await reference.putFile(
+      image,
+      SettableMetadata(
+        contentType: 'image/jpeg',
+        cacheControl: 'private,max-age=3600',
+      ),
+    );
+    return reference.fullPath;
+  }
+
+  static Future<String> scoutingPhotoDownloadUrl(String storagePath) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('سجّل الدخول لعرض صورة المعاينة.');
+    if (!_isOwnedScoutingPhotoPath(uid, storagePath)) {
+      throw ArgumentError('مسار الصورة لا يتبع حقلًا تملكه.');
+    }
+    return FirebaseStorage.instance.ref(storagePath).getDownloadURL();
+  }
+
+  static Future<void> deleteScoutingPhoto(String storagePath) async {
+    final uid = _uid;
+    if (uid == null) return;
+    if (!_isOwnedScoutingPhotoPath(uid, storagePath)) {
+      throw ArgumentError('مسار الصورة لا يتبع حقلًا تملكه.');
+    }
+    await FirebaseStorage.instance.ref(storagePath).delete();
+  }
+
+  static bool _isOwnedScoutingPhotoPath(String uid, String storagePath) {
+    final parts = storagePath.split('/');
+    return parts.length == 9 &&
+        parts[0] == 'users' &&
+        parts[1] == uid &&
+        parts[2] == 'satellite_fields' &&
+        parts[3].isNotEmpty &&
+        parts[4] == 'scouting_routes' &&
+        parts[5].isNotEmpty &&
+        parts[6] == 'checkpoints' &&
+        parts[7].isNotEmpty &&
+        parts[8].endsWith('.jpg');
+  }
 
   static Stream<List<HlsField>> watchFields() {
     final uid = _uid;

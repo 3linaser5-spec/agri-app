@@ -15,6 +15,7 @@ android/app/google-services.json
 
 # Node and Python generated files
 functions/node_modules/
+rules-tests/node_modules/
 functions/lib/
 functions/plant_ai/__pycache__/
 functions/plant_ai/.venv/

@@ -57,6 +57,18 @@ void main() {
     expect(outbox.operations.last.type, OfflineOperationType.set);
   });
 
+  test('a newer set replaces later writes but keeps the prior delete ordered', () {
+    final outbox = OfflineOutbox()
+      ..add(operation(type: OfflineOperationType.delete))
+      ..add(operation(data: {'title': 'نسخة أقدم بعد الحذف'}))
+      ..add(operation(data: {'title': 'أحدث نسخة بعد الحذف'}));
+
+    expect(outbox.length, 2);
+    expect(outbox.operations.first.type, OfflineOperationType.delete);
+    expect(outbox.operations.last.type, OfflineOperationType.set);
+    expect(outbox.operations.last.data!['title'], 'أحدث نسخة بعد الحذف');
+  });
+
   test('operations for separate account queues never coalesce', () {
     final outbox = OfflineOutbox()
       ..add(operation(userId: 'user-1', data: {'title': 'خاص بالأول'}))

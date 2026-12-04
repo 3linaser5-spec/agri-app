@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -11,8 +12,10 @@ import '../../models/satellite_monitoring_model.dart';
 import 'hls_time_series_chart.dart';
 import '../../services/pdf_service.dart';
 import '../../services/satellite_monitoring_service.dart';
+import '../../services/satellite_scouting_planner.dart';
 import 'satellite_field_editor_screen.dart';
 import 'map_alerts_screen.dart';
+import 'satellite_scouting_route_screen.dart';
 
 class SatelliteFieldDetailScreen extends StatefulWidget {
   final HlsField field;
@@ -576,6 +579,8 @@ class _SatelliteFieldDetailScreenState extends State<SatelliteFieldDetailScreen>
               _metricPicker(),
               const SizedBox(height: 10),
               _fieldMap(latest!),
+              const SizedBox(height: 10),
+              _scoutingCard(latest),
               const SizedBox(height: 8),
               _metricSummary(latest),
               const SizedBox(height: 16),
@@ -637,6 +642,68 @@ class _SatelliteFieldDetailScreenState extends State<SatelliteFieldDetailScreen>
             onSelected: (_) => setState(() => _selectedLayer = key),
           );
         },
+      ),
+    );
+  }
+
+  Widget _scoutingCard(HlsObservation observation) {
+    final route = SatelliteScoutingPlanner.build(
+      field: widget.field,
+      observation: observation,
+    );
+    return Card(
+      elevation: 0,
+      color: const Color(0xFFF0FDF4),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.route_outlined, color: _green),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'من القمر الصناعي لمهمة ميدانية',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'يرتّب نقاط NDVI الأقل نسبيًا لتسهيل المعاينة على الأرض. المؤشر لا يحدد سبب الانخفاض.',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+            ),
+            const SizedBox(height: 10),
+            if (route == null)
+              const Text(
+                'لا توجد نقاط كافية أو مناطق أقل من وسيط الحقل بفارق 0.10 أو أكثر في هذا المشهد.',
+                style: TextStyle(fontSize: 12),
+              )
+            else
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => SatelliteScoutingRouteScreen(
+                        field: widget.field,
+                        route: route,
+                      ),
+                    ),
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _green,
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: const Icon(Icons.directions_walk),
+                  label: Text('أنشئ جولة من ${route.checkpoints.length} نقاط'),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -927,8 +994,16 @@ class _SatelliteFieldDetailScreenState extends State<SatelliteFieldDetailScreen>
                   if (notes.isEmpty)
                     Text('سجّل ملاحظة لمقارنتها مع المؤشرات الفضائية.',
                         style: TextStyle(color: Colors.grey.shade600, fontSize: 12))
-                  else
-                    for (final note in notes.take(5))
+                  else ...[
+                    for (final note in notes
+                        .where((note) =>
+                            note.category == SatelliteScoutingRoute.noteCategory)
+                        .take(5))
+                      _savedScoutingRouteTile(note),
+                    for (final note in notes
+                        .where((note) =>
+                            note.category != SatelliteScoutingRoute.noteCategory)
+                        .take(5))
                       ListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
@@ -938,12 +1013,50 @@ class _SatelliteFieldDetailScreenState extends State<SatelliteFieldDetailScreen>
                             ? null
                             : Text(DateFormat('yyyy/MM/dd HH:mm').format(note.createdAt!)),
                       ),
+                  ],
                 ],
               ),
             ),
           );
         },
       );
+
+  Widget _savedScoutingRouteTile(HlsFieldNote note) {
+    SatelliteScoutingRoute? route;
+    try {
+      final decoded = jsonDecode(note.text);
+      if (decoded is Map) {
+        route = SatelliteScoutingRoute.fromMap(
+          Map<String, dynamic>.from(decoded),
+        );
+        if (route.fieldId != widget.field.id) route = null;
+      }
+    } catch (_) {
+      route = null;
+    }
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.route_outlined, color: _green),
+      title: Text(route == null
+          ? 'جولة تفقد محفوظة'
+          : 'جولة تفقد · ${route.checkpoints.length} نقاط'),
+      subtitle: Text(route == null
+          ? 'تعذر قراءة بيانات الجولة.'
+          : 'مشهد ${DateFormat('yyyy/MM/dd').format(route.observationDate)} · اضغط لفتح الخريطة'),
+      onTap: route == null
+          ? null
+          : () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => SatelliteScoutingRouteScreen(
+                    field: widget.field,
+                    route: route!,
+                    routeAlreadySaved: true,
+                  ),
+                ),
+              ),
+    );
+  }
 
   Widget _analysisInfoCard() => Card(
         elevation: 0,
