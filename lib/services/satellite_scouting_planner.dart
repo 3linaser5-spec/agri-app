@@ -35,6 +35,7 @@ class SatelliteScoutingCheckpoint {
 /// لقطة طريق محفوظة من تحليل فضائي محدد، لتبقى الجولة قابلة للفتح لاحقًا.
 class SatelliteScoutingRoute {
   static const String noteCategory = 'satellite_scouting_route_v1';
+  static const String inspectionCategory = 'satellite_scouting_result_v1';
 
   final String fieldId;
   final String fieldName;
@@ -96,6 +97,79 @@ class SatelliteScoutingRoute {
       fieldMedian: _finiteNumber(map['field_median']) ?? 0,
       threshold: _finiteNumber(map['threshold']) ?? 0,
       checkpoints: points,
+    );
+  }
+}
+
+enum SatelliteScoutingOutcome {
+  issueFound('issue_found', 'لوحظت مشكلة'),
+  noIssue('no_issue', 'لم تُلاحظ مشكلة'),
+  needsFollowUp('needs_follow_up', 'تحتاج متابعة');
+
+  const SatelliteScoutingOutcome(this.key, this.label);
+
+  final String key;
+  final String label;
+
+  static SatelliteScoutingOutcome fromKey(Object? value) {
+    for (final outcome in SatelliteScoutingOutcome.values) {
+      if (outcome.key == value?.toString()) return outcome;
+    }
+    return SatelliteScoutingOutcome.needsFollowUp;
+  }
+}
+
+class SatelliteScoutingInspection {
+  final String routeKey;
+  final String sampleId;
+  final SatelliteScoutingOutcome outcome;
+  final String note;
+  final String? photoStoragePath;
+  final DateTime recordedAt;
+
+  const SatelliteScoutingInspection({
+    required this.routeKey,
+    required this.sampleId,
+    required this.outcome,
+    required this.note,
+    required this.recordedAt,
+    this.photoStoragePath,
+  });
+
+  Map<String, dynamic> toMap({
+    required double latitude,
+    required double longitude,
+    required double ndvi,
+  }) => {
+        'schema': 1,
+        'route_key': routeKey,
+        'sample_id': sampleId,
+        'outcome': outcome.key,
+        'note': note,
+        'photo_storage_path': photoStoragePath,
+        'latitude': latitude,
+        'longitude': longitude,
+        'ndvi': ndvi,
+        'recorded_at': recordedAt.toIso8601String(),
+      };
+
+  factory SatelliteScoutingInspection.fromMap(Map<String, dynamic> map) {
+    final recordedAt = DateTime.tryParse(map['recorded_at']?.toString() ?? '');
+    final routeKey = map['route_key']?.toString() ?? '';
+    final sampleId = map['sample_id']?.toString() ?? '';
+    if (map['schema'] != 1 ||
+        recordedAt == null ||
+        routeKey.isEmpty ||
+        sampleId.isEmpty) {
+      throw const FormatException('نتيجة المعاينة غير صالحة.');
+    }
+    return SatelliteScoutingInspection(
+      routeKey: routeKey,
+      sampleId: sampleId,
+      outcome: SatelliteScoutingOutcome.fromKey(map['outcome']),
+      note: map['note']?.toString() ?? '',
+      photoStoragePath: map['photo_storage_path']?.toString(),
+      recordedAt: recordedAt,
     );
   }
 }

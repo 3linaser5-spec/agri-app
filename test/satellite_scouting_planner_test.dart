@@ -136,5 +136,49 @@ void main() {
       expect(restored.checkpoints.map((point) => point.sampleId),
           route.checkpoints.map((point) => point.sampleId));
     });
+
+    test('field inspection result round-trips with its route, status and photo', () {
+      final recordedAt = DateTime.utc(2026, 12, 4, 8, 30);
+      const routeKey = 'sat-scout:field-1:2026-12-01T00:00:00.000Z';
+      final inspection = SatelliteScoutingInspection(
+        routeKey: routeKey,
+        sampleId: 'sample-5',
+        outcome: SatelliteScoutingOutcome.issueFound,
+        note: 'اصفرار في الأوراق السفلية',
+        photoStoragePath:
+            'users/user-1/satellite_fields/field-1/scouting_routes/route-1/'
+            'checkpoints/sample-5/photo.jpg',
+        recordedAt: recordedAt,
+      );
+
+      final decoded = jsonDecode(jsonEncode(inspection.toMap(
+        latitude: 30.006,
+        longitude: 31.006,
+        ndvi: 0.32,
+      ))) as Map<String, dynamic>;
+      final restored = SatelliteScoutingInspection.fromMap(decoded);
+
+      expect(restored.routeKey, routeKey);
+      expect(restored.sampleId, 'sample-5');
+      expect(restored.outcome, SatelliteScoutingOutcome.issueFound);
+      expect(restored.note, 'اصفرار في الأوراق السفلية');
+      expect(restored.photoStoragePath, inspection.photoStoragePath);
+      expect(restored.recordedAt, recordedAt);
+      expect(decoded['latitude'], 30.006);
+      expect(decoded['longitude'], 31.006);
+      expect(decoded['ndvi'], 0.32);
+    });
+
+    test('unknown inspection status safely defaults to needs follow-up', () {
+      final restored = SatelliteScoutingInspection.fromMap({
+        'schema': 1,
+        'route_key': 'sat-scout:field-1:date',
+        'sample_id': 'sample-1',
+        'outcome': 'unrecognized-status',
+        'recorded_at': '2026-12-04T08:30:00.000Z',
+      });
+
+      expect(restored.outcome, SatelliteScoutingOutcome.needsFollowUp);
+    });
   });
 }

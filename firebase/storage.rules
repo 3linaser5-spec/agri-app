@@ -67,6 +67,25 @@ service firebase.storage {
         && activityAuthor();
     }
 
+    // صور التحقق الميداني مرتبطة بحقل فضائي مملوك لصاحب الحساب.
+    match /users/{uid}/satellite_fields/{fieldId}/scouting_routes/{routeId}/checkpoints/{sampleId}/{fileName} {
+      function ownsSatelliteField() {
+        return signedIn()
+          && request.auth.uid == uid
+          && firestore.exists(
+            /databases/(default)/documents/users/$(uid)/satellite_fields/$(fieldId)
+          );
+      }
+
+      allow read, delete: if ownsSatelliteField();
+      allow create: if ownsSatelliteField()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/jpeg');
+      allow update: if false;
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }
