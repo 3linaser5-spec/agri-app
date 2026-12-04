@@ -608,17 +608,23 @@ class _InspectionEditorSheetState extends State<_InspectionEditorSheet> {
               const Text('نتيجة المعاينة الميدانية',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
               const SizedBox(height: 12),
-              for (final outcome in SatelliteScoutingOutcome.values)
-                RadioListTile<SatelliteScoutingOutcome>(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(outcome.label),
-                  value: outcome,
-                  groupValue: _outcome,
-                  onChanged: (value) {
-                    if (value != null) setState(() => _outcome = value);
-                  },
+              RadioGroup<SatelliteScoutingOutcome>(
+                groupValue: _outcome,
+                onChanged: (value) {
+                  if (value != null) setState(() => _outcome = value);
+                },
+                child: Column(
+                  children: [
+                    for (final outcome in SatelliteScoutingOutcome.values)
+                      RadioListTile<SatelliteScoutingOutcome>(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(outcome.label),
+                        value: outcome,
+                      ),
+                  ],
                 ),
+              ),
               TextField(
                 controller: _noteController,
                 maxLength: 500,

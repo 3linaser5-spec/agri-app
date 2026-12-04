@@ -29,7 +29,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
-          java-version: '17'
+          java-version: '21'
 
       - name: Install Firestore Rules test dependencies
         run: npm ci
@@ -42,6 +42,10 @@ jobs:
             "npm test --prefix rules-tests" > rules-tests.log 2>&1 \
             || touch rules-tests.failed
           cat rules-tests.log
+
+      - name: Run Firebase Storage Rules tests
+        run: npm run test:storage
+        working-directory: rules-tests
 
       - name: Upload Firestore rules diagnostics
         if: always()

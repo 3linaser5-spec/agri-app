@@ -6,6 +6,7 @@ analyzer:
   exclude:
     - build/**
     - functions/**
+    - rules-tests/node_modules/**
     - "**/*.g.dart"
     - "**/*.freezed.dart"
 
