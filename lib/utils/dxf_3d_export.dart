@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'dxf_export.dart' show FieldPlot;
+
 /// مولّد مجسمات ري تخطيطية بصيغة DXF R12.
 ///
 /// يستخدم 3DFACE لأسطح الأنابيب والمكونات وPOINT لعلامات النقاطات/الرشاشات.
@@ -21,10 +23,14 @@ class IrrigationDxf3d {
     required double mainLengthM,
     required double mainPipeMm,
     required double lateralPipeMm,
+    double? subMainPipeMm,
     double fieldZ = 0,
     double pumpZ = 0,
     double sectorFlowM3h = 0,
     double pumpKw = 0,
+    double? requiredPumpHeadM,
+    double? totalNetworkLossM,
+    List<FieldPlot>? plots,
   }) {
     _positive('widthM', widthM);
     _positive('lengthM', lengthM);
@@ -34,6 +40,7 @@ class IrrigationDxf3d {
     _positive('mainLengthM', mainLengthM);
     _positive('mainPipeMm', mainPipeMm);
     _positive('lateralPipeMm', lateralPipeMm);
+    if (subMainPipeMm != null) _positive('subMainPipeMm', subMainPipeMm);
     _finite('fieldZ', fieldZ);
     _finite('pumpZ', pumpZ);
     if (emittersPerPlant < 1 || sectors < 1) {
@@ -41,11 +48,43 @@ class IrrigationDxf3d {
     }
 
     final b = _Dxf3dBuilder();
-    _drawField(b, widthM, lengthM, fieldZ);
+    final areaPlots =
+        plots == null || plots.isEmpty ? <FieldPlot>[FieldPlot(widthM, lengthM)] : plots;
+    var totalWidth = 0.0;
+    var maxLength = 0.0;
+    for (var i = 0; i < areaPlots.length; i++) {
+      _positive('plots[$i].widthM', areaPlots[i].widthM);
+      _positive('plots[$i].lengthM', areaPlots[i].lengthM);
+      totalWidth += areaPlots[i].widthM;
+      maxLength = math.max(maxLength, areaPlots[i].lengthM);
+    }
+
+    // صفوف الخطوط: لكل قطعة صفوفها حسب عرضها، وطول كل خط = طول قطعته.
+    final rows = <({double x, double x0, double x1, double length})>[];
+    var plotX = 0.0;
+    for (var i = 0; i < areaPlots.length; i++) {
+      final plot = areaPlots[i];
+      _drawField(b, plot.widthM, plot.lengthM, fieldZ, x0: plotX);
+      if (areaPlots.length > 1) {
+        b.text(
+            'FIELD',
+            8,
+            _V3(plotX + 0.3, plot.lengthM - 1.2, fieldZ),
+            'PLOT ${i + 1} (${_Dxf3dBuilder.fmt(plot.widthM)} x ${_Dxf3dBuilder.fmt(plot.lengthM)} m)');
+      }
+      final plotRows = _count(plot.widthM, rowSpacingM, roundUp: false);
+      final rowWidth = plot.widthM / plotRows;
+      for (var r = 0; r < plotRows; r++) {
+        final x0 = plotX + r * rowWidth;
+        rows.add((x: x0 + rowWidth / 2, x0: x0, x1: x0 + rowWidth, length: plot.lengthM));
+      }
+      plotX += plot.widthM;
+    }
     _drawPumpStation(b, mainLengthM, fieldZ, pumpZ, pumpKw);
 
     final pipeZ = fieldZ + 0.25;
     final diameter = mainPipeMm / 1000;
+    final subDiameter = _diameter(subMainPipeMm ?? mainPipeMm * 0.75);
     _pipePath(
       b,
       'MAIN',
@@ -59,50 +98,174 @@ class IrrigationDxf3d {
     );
     b.box('FILTER', 4, _V3(-mainLengthM / 2, 0, pumpZ + 0.45),
         math.min(1.2, mainLengthM / 4).toDouble(), 1.1, 1.3);
-    b.tube('SUBMAIN', 4, _V3(0, 0, pipeZ), _V3(widthM, 0, pipeZ),
-        _diameter(mainPipeMm));
+    // Main header along the field head edge.
+    b.tube('MAIN', 5, _V3(0, 0, pipeZ), _V3(totalWidth, 0, pipeZ), diameter);
 
-    final rows = _count(widthM, rowSpacingM, roundUp: false);
-    final plants = _count(lengthM, plantSpacingM, roundUp: false);
-    for (var row = 0; row < rows; row++) {
-      final x = rowSpacingM / 2 + row * rowSpacingM;
-      b.tube('CONNECTOR', 6, _V3(x, 0, pipeZ), _V3(x, 0.35, pipeZ),
-          _diameter(lateralPipeMm * 1.5));
-      b.tube('LATERAL', 3, _V3(x, 0.35, pipeZ), _V3(x, lengthM, pipeZ),
-          _diameter(lateralPipeMm));
+    final rowCount = rows.length;
+    final blockCount = sectors >= rowCount ? rowCount : sectors;
+    final rowsPerBlock = (rowCount / blockCount).ceil();
+    const subY = -0.6;
+    final tableRows = <List<String>>[];
+
+    for (var block = 0; block < blockCount; block++) {
+      final firstRow = block * rowsPerBlock;
+      if (firstRow >= rowCount) break;
+      final lastRow = math.min(rowCount, firstRow + rowsPerBlock);
+      final x0 = rows[firstRow].x0;
+      final x1 = rows[lastRow - 1].x1;
+      final midX = (x0 + x1) / 2;
+      final blockId = 'D-V${(block + 1).toString().padLeft(2, '0')}';
+      final lateralsInBlock = lastRow - firstRow;
+      var blockAreaM2 = 0.0;
+      for (var i = firstRow; i < lastRow; i++) {
+        blockAreaM2 += (rows[i].x1 - rows[i].x0) * rows[i].length;
+      }
+      final areaFed = blockAreaM2 / 4200;
+
+      // فرع السبماين من الرئيسية مع جسم المحبس.
+      b.tube('SUBMAIN', 4, _V3(midX, 0, pipeZ), _V3(midX, subY, pipeZ), subDiameter);
+      b.box('VALVE', 2, _V3(midX, subY / 2, pipeZ + subDiameter / 2 + 0.15),
+          0.35, 0.3, 0.3);
+      b.tube('SUBMAIN', 4, _V3(x0, subY, pipeZ), _V3(x1, subY, pipeZ), subDiameter);
+
+      for (var i = firstRow; i < lastRow; i++) {
+        final row = rows[i];
+        b.tube('CONNECTOR', 6, _V3(row.x, subY, pipeZ), _V3(row.x, 0, pipeZ),
+            _diameter(lateralPipeMm * 1.5));
+        b.tube('LATERAL', 3, _V3(row.x, 0, pipeZ), _V3(row.x, row.length, pipeZ),
+            _diameter(lateralPipeMm));
+      }
+
+      final sizeText = subMainPipeMm != null
+          ? '${(subMainPipeMm / 25.4).round()} INCH'
+          : '-';
+      final flowText = sectorFlowM3h > 0
+          ? _Dxf3dBuilder.fmt(sectorFlowM3h * sectors / blockCount)
+          : '-';
+      final callout = <String>[
+        'Size: $sizeText',
+        'Flow: $flowText m3/h',
+        'Area: ${_Dxf3dBuilder.fmt(areaFed)} Fed',
+        'Block: $blockId',
+      ];
+      for (var i = 0; i < callout.length; i++) {
+        b.text('BLOCK_LABELS', 7,
+            _V3(midX + 0.35, subY - 0.45, pipeZ + 1.5 - i * 1.0), callout[i]);
+      }
+
+      tableRows.add(<String>[
+        blockId,
+        sizeText,
+        flowText,
+        _Dxf3dBuilder.fmt(areaFed),
+        '$lateralsInBlock',
+        _Dxf3dBuilder.fmt(lateralPipeMm),
+      ]);
     }
 
-    final markerCount = rows * plants * emittersPerPlant;
+    var markerCount = 0;
+    for (final row in rows) {
+      markerCount += _count(row.length, plantSpacingM, roundUp: false) * emittersPerPlant;
+    }
     var drawn = 0;
     if (markerCount <= _maxMarkers) {
-      for (var row = 0; row < rows && drawn < _maxMarkers; row++) {
-        final x = rowSpacingM / 2 + row * rowSpacingM;
-        for (var plant = 0; plant < plants && drawn < _maxMarkers; plant++) {
-          final y = plantSpacingM / 2 + plant * plantSpacingM;
+      for (final row in rows) {
+        final plantsPerRow = _count(row.length, plantSpacingM, roundUp: false);
+        for (var plant = 0; plant < plantsPerRow && drawn < _maxMarkers; plant++) {
+          final y = (plant + 0.5) * row.length / plantsPerRow;
           for (var emitter = 0;
               emitter < emittersPerPlant && drawn < _maxMarkers;
               emitter++) {
             final offset = (emitter - (emittersPerPlant - 1) / 2) * 0.06;
             b.point('EMITTER', 1,
-                _V3(x + offset, y, pipeZ + lateralPipeMm / 1000 + 0.03));
+                _V3(row.x + offset, y, pipeZ + lateralPipeMm / 1000 + 0.03));
             drawn++;
           }
         }
       }
     }
 
-    b.text('NOTES', 7, _V3(0, lengthM + 2, fieldZ), '3D DRIP NETWORK - SCHEMATIC');
-    b.text('NOTES', 7, _V3(0, lengthM + 3.5, fieldZ),
+    // جدول القطاعات إلى يمين الحقل.
+    final tableX = totalWidth + 6;
+    b.text('SCHEDULE', 7, _V3(tableX, 1.2, fieldZ), 'BLOCK SCHEDULE');
+    _table(
+      b,
+      x: tableX,
+      y: 0,
+      z: fieldZ,
+      headers: const <String>['BLOCK', 'SIZE', 'FLOW M3/H', 'AREA FED', 'LATERALS', 'LAT MM'],
+      rows: tableRows,
+    );
+
+    b.text('NOTES', 7, _V3(0, maxLength + 2, fieldZ), '3D DRIP NETWORK - SCHEMATIC');
+    b.text('NOTES', 7, _V3(0, maxLength + 3.5, fieldZ),
         'Ground Z=${_Dxf3dBuilder.fmt(fieldZ)} m; flat field elevation');
-    b.text('NOTES', 7, _V3(0, lengthM + 5, fieldZ),
+    b.text('NOTES', 7, _V3(0, maxLength + 5, fieldZ),
         'Pump Z=${_Dxf3dBuilder.fmt(pumpZ)} m; verify actual site levels');
-    b.text('NOTES', 7, _V3(0, lengthM + 6.5, fieldZ),
+    b.text('NOTES', 7, _V3(0, maxLength + 6.5, fieldZ),
         'Sectors: $sectors; emitters/plant: $emittersPerPlant; emitter flow: ${_Dxf3dBuilder.fmt(emitterLph)} L/h');
-    b.text('NOTES', 7, _V3(0, lengthM + 8, fieldZ),
+    b.text('NOTES', 7, _V3(0, maxLength + 8, fieldZ),
         'Sector flow: ${_Dxf3dBuilder.fmt(sectorFlowM3h)} m3/h; markers drawn: $drawn/$markerCount');
-    b.text('NOTES', 7, _V3(0, lengthM + 9.5, fieldZ),
+    b.text('NOTES', 7, _V3(0, maxLength + 9.5, fieldZ),
         'Pipe sizes are schematic; check hydraulic design before construction');
+    b.text('NOTES', 7, _V3(0, maxLength + 11, fieldZ),
+        'Blocks: $blockCount; main pipe: ${_Dxf3dBuilder.fmt(mainPipeMm)} mm; submain: ${_Dxf3dBuilder.fmt(subMainPipeMm ?? mainPipeMm * 0.75)} mm; lateral: ${_Dxf3dBuilder.fmt(lateralPipeMm)} mm');
+    if (areaPlots.length > 1) {
+      b.text('NOTES', 7, _V3(0, maxLength + 12.5, fieldZ),
+          'Plots: ${areaPlots.length}; total width: ${_Dxf3dBuilder.fmt(totalWidth)} m');
+    }
+    if (requiredPumpHeadM != null) {
+      b.text('NOTES', 7, _V3(0, maxLength + 14, fieldZ),
+          'Required pump head: ${_Dxf3dBuilder.fmt(requiredPumpHeadM)} m${totalNetworkLossM != null ? '; network loss: ${_Dxf3dBuilder.fmt(totalNetworkLossM)} m' : ''}');
+    }
     return b.build();
+  }
+
+  /// رسم جدول نصي بسيط بخطوط داخل DXF ثلاثي الأبعاد.
+  static void _table(
+    _Dxf3dBuilder b, {
+    required double x,
+    required double y,
+    required double z,
+    required List<String> headers,
+    required List<List<String>> rows,
+  }) {
+    const textHeight = 0.8;
+    final widths = List<double>.generate(headers.length, (c) {
+      var maxLen = headers[c].length;
+      for (final row in rows) {
+        if (row[c].length > maxLen) maxLen = row[c].length;
+      }
+      return maxLen * textHeight * 0.62 + textHeight;
+    });
+    const rowH = 1.4;
+    final totalW = widths.fold<double>(0, (a, b) => a + b);
+    final totalH = rowH * (rows.length + 1);
+    final bottomY = y - totalH;
+    b.line('SCHEDULE', 8, _V3(x, y, z), _V3(x + totalW, y, z));
+    b.line('SCHEDULE', 8, _V3(x + totalW, y, z), _V3(x + totalW, bottomY, z));
+    b.line('SCHEDULE', 8, _V3(x + totalW, bottomY, z), _V3(x, bottomY, z));
+    b.line('SCHEDULE', 8, _V3(x, bottomY, z), _V3(x, y, z));
+
+    var cx = x;
+    for (var c = 0; c < headers.length; c++) {
+      b.text('SCHEDULE', 7, _V3(cx + 0.2, y - rowH + 0.35, z), headers[c]);
+      cx += widths[c];
+    }
+    for (var r = 0; r < rows.length; r++) {
+      final rowY = y - rowH * (r + 2);
+      b.line('SCHEDULE', 8, _V3(x, rowY + rowH, z), _V3(x + totalW, rowY + rowH, z));
+      cx = x;
+      for (var c = 0; c < rows[r].length; c++) {
+        b.text('SCHEDULE', 7, _V3(cx + 0.2, rowY + 0.35, z), rows[r][c]);
+        cx += widths[c];
+      }
+    }
+    cx = x;
+    for (var c = 0; c <= headers.length; c++) {
+      b.line('SCHEDULE', 8, _V3(cx, y, z), _V3(cx, bottomY, z));
+      if (c < headers.length) cx += widths[c];
+    }
   }
 
   static String sprinkler({
@@ -280,12 +443,13 @@ class IrrigationDxf3d {
     return b.build();
   }
 
-  static void _drawField(_Dxf3dBuilder b, double width, double length, double z) {
+  static void _drawField(_Dxf3dBuilder b, double width, double length, double z,
+      {double x0 = 0}) {
     final points = [
-      _V3(0, 0, z),
-      _V3(width, 0, z),
-      _V3(width, length, z),
-      _V3(0, length, z),
+      _V3(x0, 0, z),
+      _V3(x0 + width, 0, z),
+      _V3(x0 + width, length, z),
+      _V3(x0, length, z),
     ];
     for (var i = 0; i < points.length; i++) {
       b.line('FIELD', 7, points[i], points[(i + 1) % points.length]);

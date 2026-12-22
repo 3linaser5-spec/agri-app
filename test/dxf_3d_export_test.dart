@@ -1,4 +1,5 @@
 import 'package:agri_app/utils/dxf_3d_export.dart';
+import 'package:agri_app/utils/dxf_export.dart' show FieldPlot;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -14,6 +15,7 @@ void main() {
         sectors: 2,
         mainLengthM: 10,
         mainPipeMm: 50,
+        subMainPipeMm: 50,
         lateralPipeMm: 16,
         fieldZ: 1.5,
         pumpZ: 0.5,
@@ -25,6 +27,34 @@ void main() {
       expect(dxf, contains('0\nPOINT\n'));
       expect(dxf, contains('Ground Z=1.5 m'));
       expect(dxf, contains('PUMP 2 kW'));
+      expect(dxf, contains('SUBMAIN'));
+      expect(dxf, contains('VALVE'));
+      expect(dxf, contains('Block: D-V01'));
+      expect(dxf, contains('Block: D-V02'));
+      expect(dxf, contains('Size: 2 INCH'));
+      expect(dxf, contains('BLOCK SCHEDULE'));
+      expect(dxf.trimRight().endsWith('EOF'), isTrue);
+    });
+
+    test('drip with custom plots draws each plot in 3D', () {
+      final dxf = IrrigationDxf3d.drip(
+        widthM: 80,
+        lengthM: 200,
+        plots: const [FieldPlot(50, 200), FieldPlot(30, 150)],
+        rowSpacingM: 1,
+        plantSpacingM: 1,
+        emittersPerPlant: 1,
+        emitterLph: 4,
+        sectors: 2,
+        mainLengthM: 10,
+        mainPipeMm: 50,
+        subMainPipeMm: 75,
+        lateralPipeMm: 16,
+      );
+      expect(dxf, contains('PLOT 1 (50 x 200 m)'));
+      expect(dxf, contains('PLOT 2 (30 x 150 m)'));
+      expect(dxf, contains('Plots: 2; total width: 80 m'));
+      expect(dxf, contains('Block: D-V01'));
       expect(dxf.trimRight().endsWith('EOF'), isTrue);
     });
 

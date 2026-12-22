@@ -208,6 +208,14 @@ class DxfBuilder {
   }
 }
 
+/// قطعة أرض مستطيلة: العرض (على محور الخطوط) والطول (على محور الخط الفرعي)
+/// بالمتر.
+class FieldPlot {
+  final double widthM;
+  final double lengthM;
+  const FieldPlot(this.widthM, this.lengthM);
+}
+
 /// مخططات DXF تخطيطية لأنظمة الري.
 /// الأصل (0,0) في الركن السفلي الأيسر، والأبعاد بالمتر.
 class IrrigationDxf {
@@ -276,6 +284,7 @@ class IrrigationDxf {
     required int emittersPerPlant,
     int? mainPipeMm,
     int? subMainPipeMm,
+    double? lateralPipeMm,
     double? sectorFlowM3h,
     double? pumpKw,
     double? requiredPumpHeadM,
@@ -285,6 +294,9 @@ class IrrigationDxf {
     final details = <String>['Sectors: $sectors', 'Emitters per plant: $emittersPerPlant'];
     if (mainPipeMm != null) details.add('Main pipe: $mainPipeMm mm');
     if (subMainPipeMm != null) details.add('Submain pipe: $subMainPipeMm mm');
+    if (lateralPipeMm != null) {
+      details.add('Lateral pipe: ${DxfBuilder.fmt(lateralPipeMm)} mm');
+    }
     if (sectorFlowM3h != null) {
       details.add('Sector flow: ${DxfBuilder.fmt(sectorFlowM3h)} m3/h');
     }
@@ -313,10 +325,38 @@ class IrrigationDxf {
     return (width: width, length: length);
   }
 
-  /// مخطط تنقيط تخطيطي.
+  /// يحلل نص أبعاد القطع: كل قطعة «العرضxالطول» بالأمتار، مفصولة بفاصلة أو
+  /// سطر جديد. مثال: `50x200, 30x150`. يرجع null لو النص فاضي.
+  static List<FieldPlot>? parsePlots(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    final pattern = RegExp(r'(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)');
+    final matches = pattern.allMatches(trimmed).toList();
+    final leftover =
+        trimmed.replaceAll(pattern, '').replaceAll(RegExp(r'[,\s;؛،/|]+'), '');
+    if (leftover.isNotEmpty) {
+      throw const FormatException(
+          'اكتب كل قطعة بالشكل: العرضxالطول، مثال: 50x200، 30x150');
+    }
+    final plots = <FieldPlot>[];
+    for (final match in matches) {
+      final width = double.parse(match.group(1)!);
+      final length = double.parse(match.group(2)!);
+      if (!width.isFinite || !length.isFinite || width <= 0 || length <= 0) {
+        throw const FormatException('أبعاد القطعة لازم تكون أكبر من صفر');
+      }
+      plots.add(FieldPlot(width, length));
+    }
+    if (plots.isEmpty) {
+      throw const FormatException('اكتب أبعاد القطع بالشكل: 50x200، 30x150');
+    }
+    return plots;
+  }
+
+  /// مخطط تنقيط تفصيلي: الحقل والخطوط الفرعية والسبماين والماسورة الرئيسية
+  /// والمضخة والمحابس، مع بيانات كل قطاع (Block) وجدول أقطار وتصرفات.
   ///
-  /// أقطار المواسير وبيانات المضخة تُكتب في الملاحظات فقط؛ لا تُرسم لها
-  /// مسارات مكانية لأن مواضعها الفعلية غير مدخلة إلى هذه الدالة.
+  /// الأصل (0,0) عند الركن السفلي الأيسر للحقل، والأبعاد بالمتر.
   static String drip({
     required double widthM,
     required double lengthM,
@@ -326,10 +366,14 @@ class IrrigationDxf {
     int sectors = 1,
     int? mainPipeMm,
     int? subMainPipeMm,
+    double? lateralPipeMm,
+    double? mainLengthM,
+    double? emitterLph,
     double? sectorFlowM3h,
     double? pumpKw,
     double? requiredPumpHeadM,
     double? totalNetworkLossM,
+    List<FieldPlot>? plots,
     String? title,
   }) {
     _positive('widthM', widthM);
@@ -348,55 +392,240 @@ class IrrigationDxf {
     if (subMainPipeMm != null && subMainPipeMm < 1) {
       throw ArgumentError.value(subMainPipeMm, 'subMainPipeMm', 'يجب أن يكون القطر موجباً.');
     }
+    _optionalPositive('lateralPipeMm', lateralPipeMm);
+    _optionalPositive('mainLengthM', mainLengthM);
+    _optionalPositive('emitterLph', emitterLph);
     _optionalPositive('sectorFlowM3h', sectorFlowM3h);
     _optionalPositive('pumpKw', pumpKw);
     _optionalPositive('requiredPumpHeadM', requiredPumpHeadM);
     _optionalPositive('totalNetworkLossM', totalNetworkLossM, allowZero: true);
 
     final builder = DxfBuilder();
-    builder.rect('FIELD', 7, 0, 0, widthM, lengthM);
-    builder.line('MAIN', 5, 0, -2, widthM, -2);
+    final noteHeight = _noteHeight(widthM);
+    const mainY = -2.0;
+    const subY = -0.9;
 
-    final rows = _count(widthM, rowSpacingM, roundUp: false);
-    final plantsPerRow = _count(lengthM, plantSpacingM, roundUp: false);
-    final drawEmitters = _withinPointLimit(rows, plantsPerRow, emittersPerPlant);
+    final areaPlots =
+        plots == null || plots.isEmpty ? <FieldPlot>[FieldPlot(widthM, lengthM)] : plots;
+    final multiPlot = areaPlots.length > 1;
+    var totalWidth = 0.0;
+    var maxLength = 0.0;
+    for (var i = 0; i < areaPlots.length; i++) {
+      _positive('plots[$i].widthM', areaPlots[i].widthM);
+      _positive('plots[$i].lengthM', areaPlots[i].lengthM);
+      totalWidth += areaPlots[i].widthM;
+      maxLength = math.max(maxLength, areaPlots[i].lengthM);
+    }
+
+    // صفوف الخطوط: لكل قطعة صفوفها حسب عرضها، وطول كل خط = طول قطعته.
+    final rows = <({double x, double x0, double x1, double length})>[];
+    var plotX = 0.0;
+    for (var i = 0; i < areaPlots.length; i++) {
+      final plot = areaPlots[i];
+      builder.rect('FIELD', 7, plotX, 0, plot.widthM, plot.lengthM);
+      if (multiPlot) {
+        builder.text(
+          'FIELD',
+          8,
+          plotX + 0.3,
+          plot.lengthM - noteHeight * 0.8,
+          noteHeight * 0.6,
+          'PLOT ${i + 1} (${DxfBuilder.fmt(plot.widthM)} x ${DxfBuilder.fmt(plot.lengthM)} m)',
+        );
+      }
+      final plotRows = _count(plot.widthM, rowSpacingM, roundUp: false);
+      final rowWidth = plot.widthM / plotRows;
+      for (var r = 0; r < plotRows; r++) {
+        final x0 = plotX + r * rowWidth;
+        rows.add((x: x0 + rowWidth / 2, x0: x0, x1: x0 + rowWidth, length: plot.lengthM));
+      }
+      plotX += plot.widthM;
+    }
+
+    // محطة المضخة والماسورة الرئيسية من المضخة إلى الحقل.
+    final pumpDistance = mainLengthM ?? 2.0;
+    final pumpX = -pumpDistance - 0.8;
+    builder.circle('PUMP_STATION', 1, pumpX, mainY, 0.5);
+    builder.text('PUMP_STATION', 7, pumpX - 0.35, mainY + 0.75, noteHeight * 0.6, 'PUMP');
+    builder.line('MAIN', 5, pumpX + 0.5, mainY, totalWidth, mainY);
+    if (mainPipeMm != null) {
+      builder.text(
+        'PIPE_LABELS',
+        7,
+        math.max(pumpX + 0.5, (pumpX + totalWidth) / 2 - 2),
+        mainY - noteHeight * 0.8 - 0.3,
+        noteHeight * 0.6,
+        'MAIN DIA $mainPipeMm mm',
+      );
+    }
+
+    final rowCount = rows.length;
+    var maxPlants = 1;
+    for (final row in rows) {
+      final count = _count(row.length, plantSpacingM, roundUp: false);
+      if (count > maxPlants) maxPlants = count;
+    }
+    final drawEmitters = _withinPointLimit(rowCount, maxPlants, emittersPerPlant);
     final markerGap = math.min(0.2, rowSpacingM / (emittersPerPlant + 1)).toDouble();
     final markerRadius = math.min(0.05, markerGap * 0.3).toDouble();
 
-    for (var row = 0; row < rows; row++) {
-      final x = rowSpacingM / 2 + row * rowSpacingM;
-      builder.line('LATERAL', 3, x, 0, x, lengthM);
-      builder.line('MAIN', 5, x, -2, x, 0);
+    final blockCount = sectors >= rowCount ? rowCount : sectors;
+    final rowsPerBlock = (rowCount / blockCount).ceil();
+    final tableRows = <List<String>>[];
+    final tableX = totalWidth + 4;
+    final tableY = maxLength - 1;
 
-      if (!drawEmitters) continue;
-      for (var plant = 0; plant < plantsPerRow; plant++) {
-        final y = plantSpacingM / 2 + plant * plantSpacingM;
-        for (var emitter = 0; emitter < emittersPerPlant; emitter++) {
-          final offset = (emitter - (emittersPerPlant - 1) / 2) * markerGap;
-          builder.circle('EMITTER', 1, x + offset, y, markerRadius);
+    for (var block = 0; block < blockCount; block++) {
+      final firstRow = block * rowsPerBlock;
+      if (firstRow >= rowCount) break;
+      final lastRow = math.min(rowCount, firstRow + rowsPerBlock);
+      final x0 = rows[firstRow].x0;
+      final x1 = rows[lastRow - 1].x1;
+      final midX = (x0 + x1) / 2;
+      final blockId = 'D-V${(block + 1).toString().padLeft(2, '0')}';
+      final lateralsInBlock = lastRow - firstRow;
+      var blockAreaM2 = 0.0;
+      for (var i = firstRow; i < lastRow; i++) {
+        blockAreaM2 += (rows[i].x1 - rows[i].x0) * rows[i].length;
+      }
+      final areaFed = blockAreaM2 / 4200;
+
+      // السبماين والمحبس اللي يغذي القطاع من الماسورة الرئيسية.
+      builder.line('SUBMAIN', 4, x0, subY, x1, subY);
+      builder.line('MAIN', 5, midX, mainY, midX, subY);
+      final valveY = (mainY + subY) / 2;
+      builder.circle('VALVE', 2, midX, valveY, 0.25);
+      builder.line('VALVE', 2, midX - 0.25, valveY - 0.25, midX + 0.25, valveY + 0.25);
+      builder.line('VALVE', 2, midX - 0.25, valveY + 0.25, midX + 0.25, valveY - 0.25);
+
+      // الخطوط الفرعية والنقاطات.
+      for (var i = firstRow; i < lastRow; i++) {
+        final row = rows[i];
+        builder.line('CONNECTOR', 6, row.x, subY, row.x, 0);
+        builder.line('LATERAL', 3, row.x, 0, row.x, row.length);
+        if (!drawEmitters) continue;
+        final plantsPerRow = _count(row.length, plantSpacingM, roundUp: false);
+        for (var plant = 0; plant < plantsPerRow; plant++) {
+          final y = (plant + 0.5) * row.length / plantsPerRow;
+          for (var emitter = 0; emitter < emittersPerPlant; emitter++) {
+            final offset = (emitter - (emittersPerPlant - 1) / 2) * markerGap;
+            builder.circle('EMITTER', 1, row.x + offset, y, markerRadius);
+          }
         }
       }
+
+      // لوحة بيانات القطاع بنفس حقول نموذج RainCAD.
+      final labelH = math.max(0.18, math.min(noteHeight * 0.6, (x1 - x0) / 12)).toDouble();
+      final sizeText = subMainPipeMm != null ? '${(subMainPipeMm / 25.4).round()} INCH' : '-';
+      final flowText = sectorFlowM3h == null
+          ? '-'
+          : DxfBuilder.fmt(sectorFlowM3h * sectors / blockCount);
+      final callout = <String>[
+        'Size: $sizeText',
+        'Flow: $flowText m3/h',
+        'Area: ${DxfBuilder.fmt(areaFed)} Fed',
+        'Block: $blockId',
+      ];
+      for (var i = 0; i < callout.length; i++) {
+        builder.text('BLOCK_LABELS', 7, midX + 0.35,
+            mainY - labelH * 1.4 * (i + 1) - 0.2, labelH, callout[i]);
+      }
+
+      tableRows.add(<String>[
+        blockId,
+        sizeText,
+        flowText,
+        DxfBuilder.fmt(areaFed),
+        '$lateralsInBlock',
+        lateralPipeMm == null ? '-' : DxfBuilder.fmt(lateralPipeMm),
+      ]);
     }
 
     final details = _dripDetails(
-      sectors: sectors,
+      sectors: blockCount,
       emittersPerPlant: emittersPerPlant,
       mainPipeMm: mainPipeMm,
       subMainPipeMm: subMainPipeMm,
+      lateralPipeMm: lateralPipeMm,
       sectorFlowM3h: sectorFlowM3h,
       pumpKw: pumpKw,
       requiredPumpHeadM: requiredPumpHeadM,
       totalNetworkLossM: totalNetworkLossM,
       emittersOmitted: !drawEmitters,
     );
+    if (multiPlot) {
+      var totalArea = 0.0;
+      for (final plot in areaPlots) {
+        totalArea += plot.widthM * plot.lengthM;
+      }
+      details.insert(0,
+          'Plots: ${areaPlots.length}; total area: ${DxfBuilder.fmt(totalArea / 4200)} Fed');
+    }
     _addNotes(
       builder,
       widthM: widthM,
-      lengthM: lengthM,
-      title: title ?? 'Drip layout: $rows laterals',
+      lengthM: maxLength,
+      title: title ?? 'Drip layout: $rowCount laterals, $blockCount blocks',
       details: details,
     );
+
+    // جدول القطاعات إلى يمين الحقل.
+    builder.text('SCHEDULE', 7, tableX, tableY + noteHeight * 0.6, noteHeight,
+        'BLOCK SCHEDULE');
+    _table(
+      builder,
+      x: tableX,
+      y: tableY,
+      textHeight: noteHeight * 0.7,
+      headers: const <String>['BLOCK', 'SIZE', 'FLOW M3/H', 'AREA FED', 'LATERALS', 'LAT MM'],
+      rows: tableRows,
+    );
     return builder.build();
+  }
+
+  /// رسم جدول نصي بسيط بخطوط داخل DXF.
+  static void _table(
+    DxfBuilder builder, {
+    required double x,
+    required double y,
+    required double textHeight,
+    required List<String> headers,
+    required List<List<String>> rows,
+  }) {
+    final widths = List<double>.generate(headers.length, (c) {
+      var maxLen = headers[c].length;
+      for (final row in rows) {
+        if (row[c].length > maxLen) maxLen = row[c].length;
+      }
+      return maxLen * textHeight * 0.62 + textHeight;
+    });
+    final rowH = textHeight * 1.7;
+    final totalW = widths.fold<double>(0, (a, b) => a + b);
+    final totalH = rowH * (rows.length + 1);
+    builder.rect('SCHEDULE', 7, x, y - totalH, totalW, totalH);
+
+    var cx = x;
+    for (var c = 0; c < headers.length; c++) {
+      builder.text('SCHEDULE', 7, cx + textHeight * 0.4, y - rowH + textHeight * 0.3,
+          textHeight, headers[c]);
+      cx += widths[c];
+    }
+    for (var r = 0; r < rows.length; r++) {
+      final rowY = y - rowH * (r + 2);
+      builder.line('SCHEDULE', 8, x, rowY + rowH, x + totalW, rowY + rowH);
+      cx = x;
+      for (var c = 0; c < rows[r].length; c++) {
+        builder.text('SCHEDULE', 7, cx + textHeight * 0.4, rowY + textHeight * 0.3,
+            textHeight, rows[r][c]);
+        cx += widths[c];
+      }
+    }
+    builder.line('SCHEDULE', 8, x, y - totalH, x + totalW, y - totalH);
+    cx = x;
+    for (var c = 0; c <= headers.length; c++) {
+      builder.line('SCHEDULE', 8, cx, y, cx, y - totalH);
+      if (c < headers.length) cx += widths[c];
+    }
   }
 
   /// مخطط رشاشات مربع/مستطيل.
