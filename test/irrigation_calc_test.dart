@@ -50,5 +50,66 @@ void main() {
       expect(dxf, contains('ENTITIES'));
       expect(dxf.trimRight().endsWith('EOF'), isTrue);
     });
+
+    test('DXF drip details: blocks, diameters, schedule', () {
+      final dxf = IrrigationDxf.drip(
+        widthM: 42,
+        lengthM: 50,
+        rowSpacingM: 1,
+        plantSpacingM: 1,
+        emittersPerPlant: 1,
+        sectors: 2,
+        mainPipeMm: 110,
+        subMainPipeMm: 90,
+        lateralPipeMm: 16,
+        mainLengthM: 200,
+        sectorFlowM3h: 25.2,
+        pumpKw: 15,
+        requiredPumpHeadM: 35,
+      );
+      expect(dxf, contains('SUBMAIN'));
+      expect(dxf, contains('VALVE'));
+      expect(dxf, contains('SCHEDULE'));
+      expect(dxf, contains('DIA 110 mm'));
+      expect(dxf, contains('Block: D-V01'));
+      expect(dxf, contains('Block: D-V02'));
+      expect(dxf, contains('Size: 4 INCH'));
+      expect(dxf, contains('BLOCK SCHEDULE'));
+      expect(dxf, contains('PUMP'));
+      expect(dxf.trimRight().endsWith('EOF'), isTrue);
+    });
+
+    test('parsePlots reads plot dimensions and rejects bad text', () {
+      final plots = IrrigationDxf.parsePlots('50x200, 30×150; 20*100');
+      expect(plots, isNotNull);
+      expect(plots!.length, 3);
+      expect(plots[0].widthM, 50);
+      expect(plots[0].lengthM, 200);
+      expect(plots[1].lengthM, 150);
+      expect(IrrigationDxf.parsePlots('   '), isNull);
+      expect(() => IrrigationDxf.parsePlots('50x200 abc'), throwsFormatException);
+      expect(() => IrrigationDxf.parsePlots('0x200'), throwsFormatException);
+    });
+
+    test('DXF drip with custom plots draws each plot and block areas', () {
+      final dxf = IrrigationDxf.drip(
+        widthM: 80,
+        lengthM: 200,
+        plots: const [FieldPlot(50, 200), FieldPlot(30, 150)],
+        rowSpacingM: 1,
+        plantSpacingM: 1,
+        emittersPerPlant: 1,
+        sectors: 2,
+        subMainPipeMm: 90,
+      );
+      expect(dxf, contains('PLOT 1 (50 x 200 m)'));
+      expect(dxf, contains('PLOT 2 (30 x 150 m)'));
+      expect(dxf, contains('Plots: 2; total area:'));
+      expect(dxf, contains('Block: D-V01'));
+      expect(dxf, contains('Block: D-V02'));
+      // 50*200 + 30*150 = 14500 m2 = 3.4524 Fed
+      expect(dxf, contains('3.4524 Fed'));
+      expect(dxf.trimRight().endsWith('EOF'), isTrue);
+    });
   });
 }

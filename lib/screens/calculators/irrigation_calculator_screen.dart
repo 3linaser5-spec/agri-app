@@ -51,6 +51,7 @@ class _IrrigationCalculatorScreenState
     'emitterLph': '4',
     'sectors': '1',
     'latLen': '50',
+    'plots': '',
     'head': '10',
     'spr': '1.2',
     'sAlong': '12',
@@ -170,10 +171,38 @@ class _IrrigationCalculatorScreenState
     return days > _maxIntervalForType ? _maxIntervalForType : days;
   }
 
+  /// قطع الأرض اللي كتبها المستخدم للتنقيط (اختياري).
+  List<FieldPlot>? get _plots {
+    if (_type != IrrigationType.drip) return null;
+    try {
+      return IrrigationDxf.parsePlots(_ctrl('plots').text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// مساحة القطع بالمتر المربع، أو null لو المستخدم مكتبش أبعاد قطع.
+  double? get _plotsAreaM2 {
+    final plots = _plots;
+    if (plots == null) return null;
+    return plots.fold<double>(0, (sum, p) => sum + p.widthM * p.lengthM);
+  }
+
+  /// طول الخط الفرعي: أطول قطعة لو فيه أبعاد قطع، وإلا حقل «طول الخط».
+  double get _lateralLengthM {
+    final plots = _plots;
+    if (plots == null) return _v('latLen');
+    var longest = plots.first.lengthM;
+    for (final p in plots) {
+      if (p.lengthM > longest) longest = p.lengthM;
+    }
+    return longest;
+  }
+
   /// المساحة الفعلية التي سيتم تصميمها (البيفوت تُحسب من نصف القطر).
   double get _designAreaM2 => _type == IrrigationType.pivot
       ? 3.141592653589793 * _v('radius') * _v('radius')
-      : IrrigationCalc.areaToM2(_v('area'), _unit);
+      : _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
 
   @override
   void dispose() {
@@ -303,8 +332,20 @@ class _IrrigationCalculatorScreenState
   // ───────────────────── الحساب ─────────────────────
   void _calculate() {
     FocusScope.of(context).unfocus();
+    // أبعاد القطع (اختياري للتنقيط): لو موجودة بتحدد شكل الحقل والمساحة.
+    List<FieldPlot>? plots;
+    if (_type == IrrigationType.drip && _ctrl('plots').text.trim().isNotEmpty) {
+      try {
+        plots = IrrigationDxf.parsePlots(_ctrl('plots').text);
+      } on FormatException catch (e) {
+        _snack(e.message);
+        return;
+      }
+    }
     final missing = _requiredKeys
-        .where((k) => NumberUtils.tryParseDouble(_ctrl(k).text) == null)
+        .where((k) =>
+            !(k == 'area' && plots != null) &&
+            NumberUtils.tryParseDouble(_ctrl(k).text) == null)
         .map((k) => _labels[k] ?? k)
         .toList();
     if (missing.isNotEmpty) {
@@ -313,6 +354,7 @@ class _IrrigationCalculatorScreenState
     }
 
     if (_type != IrrigationType.pivot &&
+        plots == null &&
         (!_v('area').isFinite || _v('area') <= 0)) {
       _snack('المساحة لازم تكون أكبر من صفر');
       return;
@@ -384,20 +426,12 @@ class _IrrigationCalculatorScreenState
       }
     }
 
-    String? dxf;
-    double? designFlow;
-    DripResult? dripResult;
-    SprinklerResult? sprinklerResult;
-    SurfaceResult? surfaceResult;
-    PivotResult? pivotResult;
-    PumpResult? pumpResult;
-    PipeChoice? mainPipe;
-
     String? invalid;
     switch (_type) {
       case IrrigationType.drip:
         {
-          final area = IrrigationCalc.areaToM2(_v('area'), _unit);
+          final area =
+              _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
           final sectors = _v('sectors').round();
           final r = IrrigationCalc.drip(
             areaM2: area,
@@ -410,7 +444,7 @@ class _IrrigationCalculatorScreenState
             intervalDays: interval,
             availableHours: _v('hours'),
             sectors: sectors,
-            lateralLengthM: _v('latLen'),
+            lateralLengthM: _lateralLengthM,
             lateralDiameterMm: _lateralDia,
             operatingHeadM: _v('head'),
           );
@@ -419,6 +453,12 @@ class _IrrigationCalculatorScreenState
             break;
           }
           _needLines(lines, r.need);
+          if (plots != null) {
+            final plotsArea = plots.fold<double>(
+                0, (sum, p) => sum + p.widthM * p.lengthM);
+            lines.add(IrrigationResultLine.row('أبعاد القطع',
+                '${plots.length} قطعة — ${_fmt(plotsArea / 4200)} فدان'));
+          }
           lines
             ..add(const IrrigationResultLine.section('تصميم التنقيط'))
             ..add(IrrigationResultLine.row('عدد النباتات', _fmt(r.plants, 0)))
@@ -447,15 +487,6 @@ class _IrrigationCalculatorScreenState
           }
           designFlow = r.sectorFlowM3h;
           dripResult = r;
-          dxf = IrrigationDxf.drip(
-            widthM: area / _v('latLen'),
-            lengthM: _v('latLen'),
-            rowSpacingM: _v('rowSp'),
-            plantSpacingM: _v('plantSp'),
-            emittersPerPlant: _v('emitters').round(),
-            sectors: sectors,
-            sectorFlowM3h: r.sectorFlowM3h,
-          );
         }
         break;
       case IrrigationType.sprinkler:
@@ -500,13 +531,6 @@ class _IrrigationCalculatorScreenState
           }
           designFlow = r.sectorFlowM3h;
           sprinklerResult = r;
-          final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
-          dxf = IrrigationDxf.sprinkler(
-            widthM: dims.width,
-            lengthM: dims.length,
-            spacingAlongM: _v('sAlong'),
-            spacingAcrossM: _v('sAcross'),
-          );
         }
         break;
       case IrrigationType.surface:
@@ -533,12 +557,6 @@ class _IrrigationCalculatorScreenState
               ? const IrrigationResultLine.ok('الوقت', 'يكفي في الساعات المتاحة')
               : const IrrigationResultLine.warn('الوقت', 'أكبر من الساعات المتاحة - زوّد التصرف أو قسّم الحقل'));
           surfaceResult = r;
-          final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
-          dxf = IrrigationDxf.surface(
-            widthM: dims.width,
-            lengthM: dims.length,
-            furrowSpacingM: _v('furrow'),
-          );
         }
         break;
       case IrrigationType.pivot:
@@ -567,7 +585,6 @@ class _IrrigationCalculatorScreenState
               : const IrrigationResultLine.warn('الدورة', 'زمن الدورة أطول من الفترة بين الريات'));
           designFlow = r.flowM3h;
           pivotResult = r;
-          dxf = IrrigationDxf.pivot(radiusM: _v('radius'));
         }
         break;
     }
@@ -620,6 +637,15 @@ class _IrrigationCalculatorScreenState
       }
     }
 
+    final dxf = _buildDxf2d(
+      drip: dripResult,
+      sprinkler: sprinklerResult,
+      surface: surfaceResult,
+      pivot: pivotResult,
+      mainPipe: mainPipe,
+      pump: pumpResult,
+    );
+
     final bom = _buildBom(
       drip: dripResult,
       sprinkler: sprinklerResult,
@@ -646,6 +672,69 @@ class _IrrigationCalculatorScreenState
     });
   }
 
+  /// يبني مخطط DXF ثنائي الأبعاد بعد اكتمال حساب الماسورة الرئيسية والمضخة.
+  String? _buildDxf2d({
+    required DripResult? drip,
+    required SprinklerResult? sprinkler,
+    required SurfaceResult? surface,
+    required PivotResult? pivot,
+    required PipeChoice? mainPipe,
+    required PumpResult? pump,
+  }) {
+    if (drip != null) {
+      final area =
+          _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+      final length = _lateralLengthM;
+      final width = area / length;
+      final sectors = _v('sectors').round();
+      final subMain = IrrigationCalc.pickDiameter(
+        flowM3h: drip.sectorFlowM3h,
+        lengthM: width / sectors > 0 ? width / sectors : width,
+      );
+      return IrrigationDxf.drip(
+        widthM: width,
+        lengthM: length,
+        plots: _plots,
+        rowSpacingM: _v('rowSp'),
+        plantSpacingM: _v('plantSp'),
+        emittersPerPlant: _v('emitters').round(),
+        sectors: sectors,
+        mainPipeMm: mainPipe?.diameterMm.round(),
+        subMainPipeMm: subMain.diameterMm.round(),
+        lateralPipeMm: _lateralDia,
+        mainLengthM: _v('mainLen'),
+        emitterLph: _v('emitterLph'),
+        sectorFlowM3h: drip.sectorFlowM3h,
+        pumpKw: pump?.recommendedMotorKw,
+        requiredPumpHeadM: pump?.totalHeadM,
+        totalNetworkLossM: drip.lateralLossM + (mainPipe?.lossM ?? 0),
+      );
+    }
+    if (sprinkler != null) {
+      final area = IrrigationCalc.areaToM2(_v('area'), _unit);
+      final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
+      return IrrigationDxf.sprinkler(
+        widthM: dims.width,
+        lengthM: dims.length,
+        spacingAlongM: _v('sAlong'),
+        spacingAcrossM: _v('sAcross'),
+      );
+    }
+    if (surface != null) {
+      final area = IrrigationCalc.areaToM2(_v('area'), _unit);
+      final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
+      return IrrigationDxf.surface(
+        widthM: dims.width,
+        lengthM: dims.length,
+        furrowSpacingM: _v('furrow'),
+      );
+    }
+    if (pivot != null) {
+      return IrrigationDxf.pivot(radiusM: _v('radius'));
+    }
+    return null;
+  }
+
   IrrigationBom? _buildBom({
     required DripResult? drip,
     required SprinklerResult? sprinkler,
@@ -659,11 +748,12 @@ class _IrrigationCalculatorScreenState
       case IrrigationType.drip:
         if (drip == null) return null;
         return IrrigationBomService.buildDrip(
-          areaM2: IrrigationCalc.areaToM2(_v('area'), _unit),
+          areaM2:
+              _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit),
           lateralTotalLengthM: drip.lateralTotalLengthM,
           totalEmitters: drip.totalEmitters,
           emitterLph: _v('emitterLph'),
-          lateralLengthM: _v('latLen'),
+          lateralLengthM: _lateralLengthM,
           lateralDiameterMm: _lateralDia,
           mainLengthM: _v('mainLen'),
           mainDiameterMm: mainDiameter,
@@ -757,23 +847,34 @@ class _IrrigationCalculatorScreenState
 
     switch (_type) {
       case IrrigationType.drip:
-        final area = IrrigationCalc.areaToM2(_v('area'), _unit);
-        final length = _v('latLen');
+        final area =
+            _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+        final length = _lateralLengthM;
+        final width = area / length;
+        final sectors = _v('sectors').round();
+        final subMain = IrrigationCalc.pickDiameter(
+          flowM3h: designFlow ?? 0,
+          lengthM: width / sectors > 0 ? width / sectors : width,
+        );
         return IrrigationDxf3d.drip(
-          widthM: area / length,
+          widthM: width,
           lengthM: length,
+          plots: _plots,
           rowSpacingM: _v('rowSp'),
           plantSpacingM: _v('plantSp'),
           emittersPerPlant: _v('emitters').round(),
           emitterLph: _v('emitterLph'),
-          sectors: _v('sectors').round(),
+          sectors: sectors,
           mainLengthM: mainLengthM,
           mainPipeMm: mainPipe?.diameterMm ?? 50,
+          subMainPipeMm: subMain.diameterMm,
           lateralPipeMm: _lateralDia,
           fieldZ: fieldZ,
           pumpZ: pumpZ,
           sectorFlowM3h: designFlow ?? 0,
           pumpKw: pump?.recommendedMotorKw ?? 0,
+          requiredPumpHeadM: pump?.totalHeadM,
+          totalNetworkLossM: pump == null ? null : (mainPipe?.lossM ?? 0),
         );
       case IrrigationType.sprinkler:
         final area = IrrigationCalc.areaToM2(_v('area'), _unit);
@@ -1035,6 +1136,15 @@ class _IrrigationCalculatorScreenState
                 )),
             _gap(),
             _two(_field('sectors'), _field('head', suffix: 'م')),
+            _gap(),
+            TextField(
+              controller: _ctrl('plots'),
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.next,
+              decoration: _dec('أبعاد القطع (اختياري)'),
+            ),
+            _hint(
+                'لو الأرض أكتر من قطعة: اكتب العرضxالطول بالأمتار لكل قطعة مفصولة بفاصلة، مثال: 50x200، 30x150. لو كتبتها بتلغي المساحة وطول الخط.'),
           ];
         }
       case IrrigationType.sprinkler:
