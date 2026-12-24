@@ -39,6 +39,28 @@ void main() {
       expect(r!.plants, 8400);
     });
 
+    test(
+      'pump TDH includes the aggregated main, submain and lateral losses',
+      () {
+        const mainLossM = 1.2;
+        const subMainLossM = 0.8;
+        const lateralLossM = 1.5;
+        final pump = IrrigationCalc.pump(
+          flowM3h: 12,
+          staticLiftM: 8,
+          operatingHeadM: 10,
+          frictionLossM: mainLossM + subMainLossM + lateralLossM,
+          minorLossPct: 10,
+          equipmentLossM: 2,
+          pumpEfficiency: 0.65,
+          motorEfficiency: 0.9,
+        );
+
+        expect(pump, isNotNull);
+        expect(pump!.totalHeadM, closeTo(8 + 10 + 3.5 * 1.1 + 2, 1e-9));
+      },
+    );
+
     test('DXF export', () {
       final dxf = IrrigationDxf.drip(
         widthM: 20,
@@ -87,7 +109,10 @@ void main() {
       expect(plots[0].lengthM, 200);
       expect(plots[1].lengthM, 150);
       expect(IrrigationDxf.parsePlots('   '), isNull);
-      expect(() => IrrigationDxf.parsePlots('50x200 abc'), throwsFormatException);
+      expect(
+        () => IrrigationDxf.parsePlots('50x200 abc'),
+        throwsFormatException,
+      );
       expect(() => IrrigationDxf.parsePlots('0x200'), throwsFormatException);
     });
 

@@ -42,10 +42,25 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
       await FarmShareService.shareCsv(
         fileName: 'bom_${bom.system.name}',
         content: IrrigationBomService.toCsv(bom),
-        subject: 'قائمة مشتريات ${bom.name.isEmpty ? bom.systemLabel : bom.name} - نباتي',
+        subject:
+            'قائمة مشتريات ${bom.name.isEmpty ? bom.systemLabel : bom.name} - نباتي',
       );
     } catch (_) {
       _snack('تعذر إنشاء ملف CSV');
+    }
+  }
+
+  Future<void> _shareXlsx() async {
+    final bom = widget.bom;
+    try {
+      await FarmShareService.shareXlsx(
+        fileName: 'bom_${bom.system.name}',
+        bytes: IrrigationBomService.toXlsx(bom),
+        subject:
+            'قائمة مشتريات ${bom.name.isEmpty ? bom.systemLabel : bom.name} - نباتي',
+      );
+    } catch (_) {
+      _snack('تعذر إنشاء ملف Excel XLSX');
     }
   }
 
@@ -57,9 +72,11 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
       final sections = <PdfSection>[
         PdfSection.h1('نباتي — قائمة مشتريات ($title)'),
         PdfSection.paragraph(
-            'المساحة: ${bom.areaFeddan.toStringAsFixed(2)} فدان'),
+          'المساحة: ${bom.areaFeddan.toStringAsFixed(2)} فدان',
+        ),
         PdfSection.paragraph(
-            'التاريخ: ${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}'),
+          'التاريخ: ${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}',
+        ),
         PdfSection.divider(),
         for (final entry in bom.grouped.entries) ...[
           PdfSection.h2(entry.key),
@@ -72,16 +89,18 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
         PdfSection.divider(),
         for (final note in bom.notes) PdfSection.paragraph('ملاحظة: $note'),
         PdfSection.paragraph(
-            'القائمة بدون أسعار: تُستخدم لطلب عروض أسعار من الموردين.'),
+          'القائمة بدون أسعار: تُستخدم لطلب عروض أسعار من الموردين.',
+        ),
       ];
-      final file = await PdfBuilder.generate(PdfDocumentData(
-        title: 'قائمة مشتريات $title',
-        sections: sections,
-      ));
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile(file.path)],
-        subject: 'قائمة مشتريات $title - نباتي',
-      ));
+      final file = await PdfBuilder.generate(
+        PdfDocumentData(title: 'قائمة مشتريات $title', sections: sections),
+      );
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          subject: 'قائمة مشتريات $title - نباتي',
+        ),
+      );
     } catch (_) {
       _snack('تعذر إنشاء ملف PDF');
     } finally {
@@ -115,16 +134,21 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                        bom.name.isEmpty
-                            ? 'نظام الري: ${bom.systemLabel}'
-                            : '${bom.name} — ${bom.systemLabel}',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 16)),
+                      bom.name.isEmpty
+                          ? 'نظام الري: ${bom.systemLabel}'
+                          : '${bom.name} — ${bom.systemLabel}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text('المساحة: ${bom.areaFeddan.toStringAsFixed(2)} فدان'),
                     const SizedBox(height: 4),
-                    Text('عدد البنود: ${bom.lines}',
-                        style: const TextStyle(color: Colors.grey)),
+                    Text(
+                      'عدد البنود: ${bom.lines}',
+                      style: const TextStyle(color: Colors.grey),
+                    ),
                     const SizedBox(height: 8),
                     const Text(
                       'قائمة كميات بدون أسعار — ابعتها للمورد واطلب تسعيرها.',
@@ -137,20 +161,23 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
             for (final entry in bom.grouped.entries) ...[
               Padding(
                 padding: const EdgeInsets.only(top: 18, bottom: 8),
-                child: Text(entry.key,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: _blue,
-                        fontSize: 15)),
+                child: Text(
+                  entry.key,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: _blue,
+                    fontSize: 15,
+                  ),
+                ),
               ),
               Card(
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
                   child: Column(
-                    children: [
-                      for (final item in entry.value) _itemRow(item),
-                    ],
+                    children: [for (final item in entry.value) _itemRow(item)],
                   ),
                 ),
               ),
@@ -158,9 +185,10 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
             for (final note in bom.notes)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text('• $note',
-                    style:
-                        const TextStyle(fontSize: 12, color: Colors.grey)),
+                child: Text(
+                  '• $note',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
               ),
             const SizedBox(height: 20),
             ElevatedButton.icon(
@@ -170,7 +198,9 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
                       width: 20,
                       height: 20,
                       child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2),
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
                     )
                   : const Icon(Icons.picture_as_pdf),
               label: Text(_busy ? 'جاري إنشاء الملف...' : 'مشاركة القائمة PDF'),
@@ -179,7 +209,8 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
                 foregroundColor: Colors.white,
                 minimumSize: const Size.fromHeight(50),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
             const SizedBox(height: 10),
@@ -190,7 +221,20 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(50),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _shareXlsx,
+              icon: const Icon(Icons.grid_on),
+              label: const Text('مشاركة ملف Excel XLSX'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(50),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
             const SizedBox(height: 100),
@@ -201,27 +245,32 @@ class _IrrigationBomScreenState extends State<IrrigationBomScreen> {
   }
 
   Widget _itemRow(IrrigationBomItem item) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(item.name,
-                      style: const TextStyle(fontWeight: FontWeight.bold)),
-                  if (item.spec.isNotEmpty)
-                    Text(item.spec,
-                        style:
-                            const TextStyle(fontSize: 12, color: Colors.grey)),
-                ],
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.name,
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
-            ),
-            const SizedBox(width: 10),
-            Text('${_qty(item.quantity)} ${item.unit}',
-                style: const TextStyle(fontWeight: FontWeight.bold)),
-          ],
+              if (item.spec.isNotEmpty)
+                Text(
+                  item.spec,
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+            ],
+          ),
         ),
-      );
+        const SizedBox(width: 10),
+        Text(
+          '${_qty(item.quantity)} ${item.unit}',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+      ],
+    ),
+  );
 }

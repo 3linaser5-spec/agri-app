@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:excel_community/excel_community.dart';
 
 import 'package:agri_app/models/irrigation_bom_models.dart';
 import 'package:agri_app/models/irrigation_design_models.dart';
@@ -21,36 +22,35 @@ IrrigationDesignProject _project({
   List<PlantSpecies> plants = const [],
   List<IrrigationMapPlacement> placements = const [],
   List<IrrigationPipeRoute> routes = const [],
-}) =>
-    IrrigationDesignProject(
-      id: 'proj',
-      nameAr: 'مزرعة النخيل',
-      siteBoundary: SiteBoundary(
-        id: 'boundary',
-        points: _boundary,
-        declaredArea: 2,
-      ),
-      pipes: pipes,
-      valves: valves,
-      equipment: equipment,
-      plants: plants,
-      placements: placements,
-      pipeRoutes: routes,
-      pump: Pump(
-        id: 'pump',
-        type: 'centrifugal',
-        flowRateLpm: 500,
-        headM: 40,
-        powerKw: 11,
-        efficiency: 0.7,
-      ),
-      version: DesignVersion(
-        major: 1,
-        minor: 0,
-        patch: 0,
-        createdAt: DateTime(2026, 1, 1),
-      ),
-    );
+}) => IrrigationDesignProject(
+  id: 'proj',
+  nameAr: 'مزرعة النخيل',
+  siteBoundary: SiteBoundary(
+    id: 'boundary',
+    points: _boundary,
+    declaredArea: 2,
+  ),
+  pipes: pipes,
+  valves: valves,
+  equipment: equipment,
+  plants: plants,
+  placements: placements,
+  pipeRoutes: routes,
+  pump: Pump(
+    id: 'pump',
+    type: 'centrifugal',
+    flowRateLpm: 500,
+    headM: 40,
+    powerKw: 11,
+    efficiency: 0.7,
+  ),
+  version: DesignVersion(
+    major: 1,
+    minor: 0,
+    patch: 0,
+    createdAt: DateTime(2026, 1, 1),
+  ),
+);
 
 IrrigationMapPlacement _placement(String id, String plantId) =>
     IrrigationMapPlacement(
@@ -61,12 +61,12 @@ IrrigationMapPlacement _placement(String id, String plantId) =>
     );
 
 PlantSpecies _species(String id, String nameAr) => PlantSpecies(
-      id: id,
-      nameAr: nameAr,
-      kc: 0.5,
-      salinityResistance: 0.5,
-      droughtResistance: 0.5,
-    );
+  id: id,
+  nameAr: nameAr,
+  kc: 0.5,
+  salinityResistance: 0.5,
+  droughtResistance: 0.5,
+);
 
 void main() {
   group('قائمة التنقيط', () {
@@ -88,27 +88,32 @@ void main() {
 
     test('فيه بنود المواسير والنقاطات والمحابس والمضخة والملحقات', () {
       final codes = bom.items.map((item) => item.code).toList();
-      expect(codes, containsAll(<String>[
-        'main-pipe',
-        'lateral-pipe',
-        'emitters',
-        'sector-valve',
-        'flush-valve',
-        'filter',
-        'pump-set',
-        'fittings',
-      ]));
+      expect(
+        codes,
+        containsAll(<String>[
+          'main-pipe',
+          'lateral-pipe',
+          'emitters',
+          'sector-valve',
+          'flush-valve',
+          'filter',
+          'pump-set',
+          'fittings',
+        ]),
+      );
       expect(bom.system, IrrigationSystemKind.drip);
       expect(bom.systemLabel, 'تنقيط');
     });
 
     test('الكميات مبنية على نتائج الحاسبة مع هالك المواسير', () {
       final main = bom.items.firstWhere((item) => item.code == 'main-pipe');
-      final lateral =
-          bom.items.firstWhere((item) => item.code == 'lateral-pipe');
+      final lateral = bom.items.firstWhere(
+        (item) => item.code == 'lateral-pipe',
+      );
       final emitters = bom.items.firstWhere((item) => item.code == 'emitters');
-      final sectorValve =
-          bom.items.firstWhere((item) => item.code == 'sector-valve');
+      final sectorValve = bom.items.firstWhere(
+        (item) => item.code == 'sector-valve',
+      );
 
       expect(main.quantity, 210); // 200 م + 5% هالك
       expect(lateral.quantity, 4410); // 4200 م + 5%
@@ -179,11 +184,13 @@ void main() {
         mainDiameterMm: 75,
         lateralDiameterMm: 50,
       );
-      final sprinklers =
-          bom.items.firstWhere((item) => item.code == 'sprinklers');
+      final sprinklers = bom.items.firstWhere(
+        (item) => item.code == 'sprinklers',
+      );
       final risers = bom.items.firstWhere((item) => item.code == 'risers');
-      final lateral =
-          bom.items.firstWhere((item) => item.code == 'lateral-pipe');
+      final lateral = bom.items.firstWhere(
+        (item) => item.code == 'lateral-pipe',
+      );
 
       expect(sprinklers.quantity, 35);
       expect(risers.quantity, 35);
@@ -221,8 +228,9 @@ void main() {
     );
 
     test('بوابات بعدد الأتلام مع ملاحظة عدم وجود مواسير', () {
-      final gates =
-          bom.items.firstWhere((item) => item.code == 'surface-gates');
+      final gates = bom.items.firstWhere(
+        (item) => item.code == 'surface-gates',
+      );
       expect(gates.quantity, (56 / 0.75).ceil());
       expect(bom.system, IrrigationSystemKind.surface);
       expect(bom.notes.join(' '), contains('بوابات'));
@@ -241,8 +249,9 @@ void main() {
         motorHp: 100,
         totalHeadM: 55,
       );
-      final machine =
-          bom.items.firstWhere((item) => item.code == 'pivot-machine');
+      final machine = bom.items.firstWhere(
+        (item) => item.code == 'pivot-machine',
+      );
       expect(machine.quantity, 400);
       expect(machine.spec, contains('برج'));
       expect(bom.areaFeddan, closeTo(3.1415926 * 400 * 400 / 4200, 0.01));
@@ -265,17 +274,19 @@ void main() {
       ],
       equipment: [
         IrrigationEquipment(
-            id: 'e1',
-            type: 'rotor',
-            flowRateLpm: 20,
-            operatingPressureBar: 3,
-            quantity: 4),
+          id: 'e1',
+          type: 'rotor',
+          flowRateLpm: 20,
+          operatingPressureBar: 3,
+          quantity: 4,
+        ),
         IrrigationEquipment(
-            id: 'e2',
-            type: 'rotor',
-            flowRateLpm: 20,
-            operatingPressureBar: 3,
-            quantity: 3),
+          id: 'e2',
+          type: 'rotor',
+          flowRateLpm: 20,
+          operatingPressureBar: 3,
+          quantity: 3,
+        ),
       ],
       plants: [_species('olive', 'زيتون'), _species('palm', 'نخيل')],
       placements: [
@@ -285,8 +296,10 @@ void main() {
         _placement('m4', 'palm'),
       ],
     );
-    final bom =
-        IrrigationBomService.buildFromProject(project, name: 'مزرعة النخيل');
+    final bom = IrrigationBomService.buildFromProject(
+      project,
+      name: 'مزرعة النخيل',
+    );
 
     test('القائمة فيها كل خامات التصميم مجمّعة', () {
       final codes = bom.items.map((item) => item.code).toList();
@@ -302,8 +315,9 @@ void main() {
     test('أطوال المواسير والمعدات والشتلات متجمعة صح', () {
       final pe = bom.items.firstWhere((item) => item.code.contains('PE|90'));
       expect(pe.quantity, 32); // (10 + 20) × 1.05 = 31.5 → 32
-      final rotor =
-          bom.items.firstWhere((item) => item.code.startsWith('equipment-'));
+      final rotor = bom.items.firstWhere(
+        (item) => item.code.startsWith('equipment-'),
+      );
       expect(rotor.quantity, 7);
       final olive = bom.items.firstWhere((item) => item.code == 'plant-olive');
       expect(olive.quantity, 3);
@@ -311,21 +325,24 @@ void main() {
     });
 
     test('المسارات بتحسب الطول لو مفيش مواسير مسجلة', () {
-      final routed = IrrigationBomService.buildFromProject(_project(
-        routes: [
-          IrrigationPipeRoute(
-            id: 'r1',
-            points: const [
-              GeoCoordinate(latitude: 30.000, longitude: 31.000),
-              GeoCoordinate(latitude: 30.001, longitude: 31.000),
-            ],
-            diameterMm: 110,
-            material: 'PE',
-          ),
-        ],
-      ));
-      final line =
-          routed.items.firstWhere((item) => item.code.startsWith('route-'));
+      final routed = IrrigationBomService.buildFromProject(
+        _project(
+          routes: [
+            IrrigationPipeRoute(
+              id: 'r1',
+              points: const [
+                GeoCoordinate(latitude: 30.000, longitude: 31.000),
+                GeoCoordinate(latitude: 30.001, longitude: 31.000),
+              ],
+              diameterMm: 110,
+              material: 'PE',
+            ),
+          ],
+        ),
+      );
+      final line = routed.items.firstWhere(
+        (item) => item.code.startsWith('route-'),
+      );
       expect(line.quantity, greaterThan(100)); // 0.001 درجة عرض ≈ 111 م
       expect(line.spec, contains('مسارات'));
     });
@@ -334,8 +351,9 @@ void main() {
       final noPlacements = IrrigationBomService.buildFromProject(
         _project(plants: [_species('ficus', 'فيكس')]),
       );
-      final ficus =
-          noPlacements.items.firstWhere((item) => item.code == 'plant-ficus');
+      final ficus = noPlacements.items.firstWhere(
+        (item) => item.code == 'plant-ficus',
+      );
       expect(ficus.quantity, 1);
       expect(ficus.spec, contains('بدون عدد'));
     });
@@ -362,8 +380,10 @@ void main() {
       ],
     );
     final design = const LandscapeHydraulicDesignService().design(plan);
-    final bom =
-        IrrigationBomService.buildFromLandscape(plan: plan, design: design);
+    final bom = IrrigationBomService.buildFromLandscape(
+      plan: plan,
+      design: design,
+    );
 
     expect(bom.system, IrrigationSystemKind.landscape);
     expect(bom.name, 'حديقة الفيلا');
@@ -379,9 +399,19 @@ void main() {
       areaFeddan: 3,
       items: const [
         IrrigationBomItem(
-            code: 'a', category: 'مواسير', name: 'ماسورة', unit: 'م', quantity: 10),
+          code: 'a',
+          category: 'مواسير',
+          name: 'ماسورة',
+          unit: 'م',
+          quantity: 10,
+        ),
         IrrigationBomItem(
-            code: 'b', category: 'محابس', name: 'محبس', unit: 'عدد', quantity: 2),
+          code: 'b',
+          category: 'محابس',
+          name: 'محبس',
+          unit: 'عدد',
+          quantity: 2,
+        ),
       ],
     );
 
@@ -400,6 +430,34 @@ void main() {
       expect(csv.split('\n').length, 3);
     });
 
+    test('XLSX ملف حقيقي يفتح ويحتوي خامات وكميات رقمية', () {
+      final bytes = IrrigationBomService.toXlsx(bom);
+
+      expect(bytes.length, greaterThan(100));
+      expect(bytes.take(2).toList(), [0x50, 0x4b]); // ZIP container for XLSX
+      final workbook = Excel.decodeBytes(bytes);
+      expect(workbook.tables.keys, contains('الخامات'));
+      final sheet = workbook['الخامات'];
+      expect(sheet.isRTL, isTrue);
+      expect(
+        (sheet.rows[3][0]!.value as TextCellValue).value.toString(),
+        'الفئة',
+      );
+      expect(
+        (sheet.rows[4][1]!.value as TextCellValue).value.toString(),
+        'ماسورة',
+      );
+      double quantityAt(int row) {
+        final value = sheet.rows[row][4]!.value;
+        if (value is IntCellValue) return value.value.toDouble();
+        if (value is DoubleCellValue) return value.value;
+        throw StateError('الكمية ليست قيمة رقمية: $value');
+      }
+
+      expect(quantityAt(4), 10);
+      expect(quantityAt(5), 2);
+    });
+
     test('الملخص النصي بيذكر الكميات بدون فلوس', () {
       final text = IrrigationBomService.summaryText(bom);
       expect(text, contains('بيفوت'));
@@ -409,24 +467,25 @@ void main() {
     });
   });
 
-  testWidgets('شاشة القائمة بتعرض البنود والكميات وبدون أسعار',
-      (tester) async {
+  testWidgets('شاشة القائمة بتعرض البنود والكميات وبدون أسعار', (tester) async {
     final bom = IrrigationBom(
       system: IrrigationSystemKind.drip,
       areaFeddan: 1,
       items: const [
         IrrigationBomItem(
-            code: 'main-pipe',
-            category: 'مواسير',
-            name: 'ماسورة رئيسية',
-            unit: 'م',
-            quantity: 210),
+          code: 'main-pipe',
+          category: 'مواسير',
+          name: 'ماسورة رئيسية',
+          unit: 'م',
+          quantity: 210,
+        ),
         IrrigationBomItem(
-            code: 'emitters',
-            category: 'نقاطات',
-            name: 'نقاطات',
-            unit: 'عدد',
-            quantity: 8568),
+          code: 'emitters',
+          category: 'نقاطات',
+          name: 'نقاطات',
+          unit: 'عدد',
+          quantity: 8568,
+        ),
       ],
       notes: const ['الكميات تقديرية'],
     );
@@ -439,5 +498,6 @@ void main() {
     expect(find.textContaining('ج.م'), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(find.text('• الكميات تقديرية'), findsOneWidget);
+    expect(find.text('مشاركة ملف Excel XLSX'), findsOneWidget);
   });
 }

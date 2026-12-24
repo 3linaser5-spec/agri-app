@@ -1,6 +1,8 @@
 import 'dart:typed_data';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+
 import '../models/irrigation_design_models.dart';
 import '../models/map_alert_model.dart';
 import 'irrigation_coverage_analysis_service.dart';
@@ -41,20 +43,30 @@ class IrrigationReportService {
       'Pipe routes: ${project.pipeRoutes.length}',
       '',
       'Zone hydraulic and pump compatibility:',
-      ...zoneReports.map((report) =>
-          '${report.zoneId}: ${report.pumpAdequate ? 'OK' : 'REVIEW'}; flow ${report.designFlowLpm.toStringAsFixed(1)} L/min; TDH ${report.requiredHeadM.toStringAsFixed(1)} m; ${report.recommendations.join(' ')}'),
+      ...zoneReports.map(
+        (report) =>
+            '${report.zoneId}: ${report.pumpAdequate ? 'OK' : 'REVIEW'}; flow ${report.designFlowLpm.toStringAsFixed(1)} L/min; TDH ${report.requiredHeadM.toStringAsFixed(1)} m; ${report.recommendations.join(' ')}',
+      ),
       '',
       'Pipe route hydraulics:',
-      ...routeHydraulics.map((route) =>
-          '${route.routeId}: length ${route.lengthM.toStringAsFixed(1)} m; velocity ${route.hydraulic.velocityMps.toStringAsFixed(2)} m/s; friction loss ${route.hydraulic.pipeFrictionHeadM.toStringAsFixed(2)} m; TDH ${route.hydraulic.totalDynamicHeadM.toStringAsFixed(2)} m'),
+      ...routeHydraulics.map((route) {
+        final hydraulic = route.hydraulic;
+        return hydraulic == null
+            ? '${route.routeId}: length ${route.lengthM.toStringAsFixed(1)} m; hydraulic analysis unavailable (${route.unavailableReason ?? 'unknown reason'})'
+            : '${route.routeId}: length ${route.lengthM.toStringAsFixed(1)} m; velocity ${hydraulic.velocityMps.toStringAsFixed(2)} m/s; friction loss ${hydraulic.pipeFrictionHeadM.toStringAsFixed(2)} m; TDH ${hydraulic.totalDynamicHeadM.toStringAsFixed(2)} m';
+      }),
       '',
       'Coverage (preliminary; field calibration required):',
-      ...coverageReports.map((report) =>
-          '${report.zoneId}: covered ${report.coverage.coveredAreaM2.toStringAsFixed(1)} m2; dry ${report.coverage.dryAreaM2.toStringAsFixed(1)} m2; overlap ${report.coverage.overlapAreaM2.toStringAsFixed(1)} m2; samples ${report.sampledPoints}; warnings ${report.warnings.join(', ')}'),
+      ...coverageReports.map(
+        (report) =>
+            '${report.zoneId}: covered ${report.coverage.coveredAreaM2.toStringAsFixed(1)} m2; dry ${report.coverage.dryAreaM2.toStringAsFixed(1)} m2; overlap ${report.coverage.overlapAreaM2.toStringAsFixed(1)} m2; samples ${report.sampledPoints}; warnings ${report.warnings.join(', ')}',
+      ),
       '',
       'Satellite alerts requiring field inspection:',
-      ...satelliteAlerts.map((alert) =>
-          '${alert.zoneId ?? 'Zone غير محدد'}: ${alert.title}; coordinates ${alert.latitude.toStringAsFixed(6)}, ${alert.longitude.toStringAsFixed(6)}; status ${alert.status}; inspection result: ${alert.inspectionResult ?? 'لم تُسجل نتيجة بعد'}.'),
+      ...satelliteAlerts.map(
+        (alert) =>
+            '${alert.zoneId ?? 'Zone غير محدد'}: ${alert.title}; coordinates ${alert.latitude.toStringAsFixed(6)}, ${alert.longitude.toStringAsFixed(6)}; status ${alert.status}; inspection result: ${alert.inspectionResult ?? 'لم تُسجل نتيجة بعد'}.',
+      ),
       '',
       'Satellite analysis source names are intentionally omitted from this report.',
       'Potential problem locations must be verified in the field before action.',

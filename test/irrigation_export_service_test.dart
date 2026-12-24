@@ -17,6 +17,17 @@ void main() {
     expect(bundle.schedule.single.runtimeMinutes, closeTo(25, 1e-9));
   });
 
+  test('projects WGS84 coordinates into local metre units in DXF', () {
+    final dxf = const IrrigationExportService().export(_project()).dxf;
+
+    expect(dxf, contains('\$INSUNITS\n70\n6'));
+    expect(dxf, contains('\$MEASUREMENT\n70\n1'));
+    // عند خط عرض 30°، فرق طول 0.001° ≈ 96.298 م، وفرق عرض 0.001° ≈ 111.195 م.
+    expect(dxf, contains('96.297631'));
+    expect(dxf, contains('111.194927'));
+    expect(dxf, isNot(contains('0.001000')));
+  });
+
   test('exposes the bundle as a JSON snapshot', () {
     final json = IrrigationExportService.exportProject(_project()).toJson();
 

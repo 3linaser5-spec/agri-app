@@ -98,7 +98,9 @@ class IrrigationReviewView extends StatelessWidget {
           ...coverageReports.map(
             (report) => ListTile(
               leading: Icon(
-                report.warnings.length <= 1 ? Icons.check_circle : Icons.warning,
+                report.warnings.length <= 1
+                    ? Icons.check_circle
+                    : Icons.warning,
                 color: report.warnings.length <= 1
                     ? Colors.green
                     : Colors.orange,
@@ -140,26 +142,31 @@ class IrrigationReviewView extends StatelessWidget {
             title: const Text('الفحص الهيدروليكي للمواسير'),
             trailing: Text('${routeHydraulics.length} مسارات'),
           ),
-          ...routeHydraulics.map(
-            (item) => ListTile(
+          ...routeHydraulics.map((item) {
+            final hydraulic = item.hydraulic;
+            return ListTile(
               leading: Icon(
-                item.hydraulic.warnings.isEmpty
+                hydraulic == null
+                    ? Icons.warning
+                    : hydraulic.warnings.isEmpty
                     ? Icons.check_circle
                     : Icons.warning,
-                color: item.hydraulic.warnings.isEmpty
-                    ? Colors.green
-                    : Colors.orange,
+                color: hydraulic == null || hydraulic.warnings.isNotEmpty
+                    ? Colors.orange
+                    : Colors.green,
               ),
               title: Text(
                 '${item.routeId} — ${item.lengthM.toStringAsFixed(1)} م',
               ),
               subtitle: Text(
-                'الفقد: ${item.hydraulic.pipeFrictionHeadM.toStringAsFixed(2)} م — '
-                'TDH: ${item.hydraulic.totalDynamicHeadM.toStringAsFixed(2)} م — '
-                'سرعة: ${item.hydraulic.velocityMps.toStringAsFixed(2)} م/ث',
+                hydraulic == null
+                    ? 'لم يُحسب الهيدروليكا: أدخل تصرفًا تصميميًا موجبًا للمسار.'
+                    : 'الفقد: ${hydraulic.pipeFrictionHeadM.toStringAsFixed(2)} م — '
+                          'TDH: ${hydraulic.totalDynamicHeadM.toStringAsFixed(2)} م — '
+                          'سرعة: ${hydraulic.velocityMps.toStringAsFixed(2)} م/ث',
               ),
-            ),
-          ),
+            );
+          }),
           ListTile(
             title: const Text('فحص عناصر الخريطة'),
             trailing: Text(
