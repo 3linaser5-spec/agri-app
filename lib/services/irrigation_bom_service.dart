@@ -43,20 +43,53 @@ class IrrigationBomService {
     required double mainDiameterMm,
     required int sectors,
     required double sectorFlowM3h,
+    int concurrentSectors = 1,
+    double? maxSectorFlowM3h,
+    double? designFlowM3h,
+    double? subMainLengthM,
+    double? subMainTotalLengthM,
+    double? subMainDiameterMm,
+    bool mainPipeOk = true,
+    bool subMainPipeOk = true,
     double? motorKw,
     double? motorHp,
     double? totalHeadM,
   }) {
+    if (sectors < 1 || concurrentSectors < 1 || concurrentSectors > sectors) {
+      throw ArgumentError(
+        'القطاعات المتزامنة يجب أن تكون بين 1 وإجمالي القطاعات.',
+      );
+    }
+    final mainDesignFlowM3h =
+        designFlowM3h ?? sectorFlowM3h * concurrentSectors;
+    final subMainDesignFlowM3h = maxSectorFlowM3h ?? sectorFlowM3h;
     final items = <IrrigationBomItem>[];
     _add(
       items,
       code: 'main-pipe',
       category: _pipeCategory,
       name: 'ماسورة رئيسية',
-      spec: 'Ø ${_n(mainDiameterMm)} مم PE',
+      spec:
+          'Ø ${_n(mainDiameterMm)} مم PE'
+          '${mainPipeOk ? '' : ' — غير مطابق للحدود الهيدروليكية، لا يعتمد للتنفيذ'}',
       unit: 'م',
       quantity: mainLengthM * (1 + _pipeWaste),
     );
+    if (subMainLengthM != null && subMainDiameterMm != null) {
+      _add(
+        items,
+        code: 'submain-pipe',
+        category: _pipeCategory,
+        name: 'سبماين/موزع القطاعات',
+        spec:
+            'Ø ${_n(subMainDiameterMm)} مم PE'
+            '${subMainPipeOk ? '' : ' — غير مطابق للحدود الهيدروليكية، لا يعتمد للتنفيذ'}',
+        unit: 'م',
+        quantity:
+            (subMainTotalLengthM ?? subMainLengthM * sectors) *
+            (1 + _pipeWaste),
+      );
+    }
     _add(
       items,
       code: 'lateral-pipe',
@@ -80,7 +113,7 @@ class IrrigationBomService {
       code: 'sector-valve',
       category: _valveCategory,
       name: 'محبس قطاع',
-      spec: 'Ø ${_n(mainDiameterMm)} مم',
+      spec: 'Ø ${_n(subMainDiameterMm ?? mainDiameterMm)} مم',
       unit: 'عدد',
       quantity: sectors.toDouble(),
     );
@@ -106,16 +139,16 @@ class IrrigationBomService {
       code: 'filter',
       category: _equipmentCategory,
       name: 'فلتر (رملي/ديسكي)',
-      spec: 'لتصرف ${_n(sectorFlowM3h)} م³/ساعة',
+      spec: 'لتصرف التصميم ${_n(mainDesignFlowM3h)} م³/ساعة',
       unit: 'وحدة',
-      quantity: _filterUnits(sectorFlowM3h, perUnitFlow: 30),
+      quantity: _filterUnits(mainDesignFlowM3h, perUnitFlow: 30),
     );
     _addPump(
       items,
       motorKw: motorKw,
       motorHp: motorHp,
       totalHeadM: totalHeadM,
-      flowM3h: sectorFlowM3h,
+      flowM3h: mainDesignFlowM3h,
     );
 
     return _finish(
@@ -126,8 +159,12 @@ class IrrigationBomService {
         'الكميات محسوبة من تصميم الحاسبة: ${_n(totalEmitters)} نقاطة و'
             '${_n(lateralTotalLengthM)} م خطوط فرعية.',
         if (sectorFlowM3h.isFinite && sectorFlowM3h > 0)
-          'الفلتر مقاس على تصرف القطاع ${_n(sectorFlowM3h)} م³/ساعة؛ راجع '
+          'عدد القطاعات المتزامنة $concurrentSectors من $sectors؛ '
+              'متوسط تصرف القطاع ${_n(sectorFlowM3h)} م³/ساعة (الأقصى ${_n(subMainDesignFlowM3h)} م³/ساعة)، وتصرف الرئيسي والمضخة '
+              '${_n(mainDesignFlowM3h)} م³/ساعة. الفلتر محسوب على تدفق التزامن؛ راجع '
               'مهندس الري لو حابب فلتر احتياطي.',
+        if (!mainPipeOk || !subMainPipeOk)
+          'تحذير: قطر رئيسي أو سبماين لا يحقق حدود السرعة/الفقد؛ الأقطار موضوعة للتقييم فقط ولا تعتمد للتنفيذ.',
       ],
     );
   }

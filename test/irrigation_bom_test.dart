@@ -105,6 +105,73 @@ void main() {
       expect(bom.systemLabel, 'تنقيط');
     });
 
+    test('التزامن يحدد تصرف الفلتر والمضخة ويضيف كمية السبماين', () {
+      final parallel = IrrigationBomService.buildDrip(
+        areaM2: 4200,
+        lateralTotalLengthM: 4200,
+        totalEmitters: 8400,
+        emitterLph: 4,
+        lateralLengthM: 50,
+        lateralDiameterMm: 16,
+        mainLengthM: 200,
+        mainDiameterMm: 160,
+        sectors: 5,
+        sectorFlowM3h: 20,
+        concurrentSectors: 2,
+        subMainLengthM: 100,
+        subMainDiameterMm: 90,
+        mainPipeOk: false,
+        subMainPipeOk: false,
+      );
+      final filter = parallel.items.firstWhere((item) => item.code == 'filter');
+      final submain = parallel.items.firstWhere(
+        (item) => item.code == 'submain-pipe',
+      );
+
+      expect(filter.spec, contains('40 م³/ساعة'));
+      expect(filter.quantity, 2);
+      expect(submain.quantity, 525);
+      expect(submain.spec, contains('لا يعتمد للتنفيذ'));
+      expect(parallel.notes.join(' '), contains('القطاعات المتزامنة 2 من 5'));
+      expect(parallel.notes.join(' '), contains('تصرف الرئيسي والمضخة 40'));
+    });
+
+    test(
+      'الهندسة غير المنتظمة تستخدم التدفق التصميمي وطول السبماين الفعلي',
+      () {
+        final irregular = IrrigationBomService.buildDrip(
+          areaM2: 6000,
+          lateralTotalLengthM: 1250,
+          totalEmitters: 2100,
+          emitterLph: 4,
+          lateralLengthM: 40,
+          lateralDiameterMm: 16,
+          mainLengthM: 200,
+          mainDiameterMm: 160,
+          sectors: 5,
+          sectorFlowM3h: 20,
+          concurrentSectors: 2,
+          maxSectorFlowM3h: 40,
+          designFlowM3h: 60,
+          subMainLengthM: 70,
+          subMainTotalLengthM: 180,
+          subMainDiameterMm: 90,
+        );
+        final filter = irregular.items.firstWhere(
+          (item) => item.code == 'filter',
+        );
+        final submain = irregular.items.firstWhere(
+          (item) => item.code == 'submain-pipe',
+        );
+
+        expect(filter.spec, contains('60 م³/ساعة'));
+        expect(filter.quantity, 2);
+        expect(submain.quantity, 189);
+        expect(irregular.notes.join(' '), contains('الأقصى 40'));
+        expect(irregular.notes.join(' '), contains('الرئيسي والمضخة 60'));
+      },
+    );
+
     test('الكميات مبنية على نتائج الحاسبة مع هالك المواسير', () {
       final main = bom.items.firstWhere((item) => item.code == 'main-pipe');
       final lateral = bom.items.firstWhere(

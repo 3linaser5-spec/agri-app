@@ -12,6 +12,7 @@ import '../../services/irrigation_planner_service.dart'
 import '../../utils/dxf_export.dart';
 import '../../utils/dxf_3d_export.dart';
 import '../../utils/irrigation_calc.dart';
+import '../../utils/irrigation_field_geometry.dart';
 import '../../utils/number_utils.dart';
 import 'irrigation_bom_screen.dart';
 import 'irrigation_calculator_widgets.dart';
@@ -50,8 +51,10 @@ class _IrrigationCalculatorScreenState
     'emitters': '1',
     'emitterLph': '4',
     'sectors': '1',
+    'parallelSectors': '1',
     'latLen': '50',
     'plots': '',
+    'zones': '',
     'head': '10',
     'spr': '1.2',
     'sAlong': '12',
@@ -84,6 +87,8 @@ class _IrrigationCalculatorScreenState
     'emitters': 'عدد النقاطات للنبات',
     'emitterLph': 'تصرف النقاط',
     'sectors': 'عدد القطاعات',
+    'parallelSectors': 'عدد القطاعات المتزامنة',
+    'zones': 'حدود مناطق الري',
     'latLen': 'طول الخط الفرعي',
     'head': 'ضغط التشغيل',
     'spr': 'تصرف الرشاش',
@@ -183,6 +188,29 @@ class _IrrigationCalculatorScreenState
     }
   }
 
+  List<IrrigationZone>? get _zones {
+    if (_type != IrrigationType.drip) return null;
+    try {
+      return parseIrrigationZones(_ctrl('zones').text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  DripFieldLayout? get _dripFieldLayout {
+    final zones = _zones;
+    if (zones == null) return null;
+    try {
+      return DripFieldLayout.fromZones(
+        zones: zones,
+        rowSpacingM: _v('rowSp'),
+        plantSpacingM: _v('plantSp'),
+      );
+    } on ArgumentError {
+      return null;
+    }
+  }
+
   /// مساحة القطع بالمتر المربع، أو null لو المستخدم مكتبش أبعاد قطع.
   double? get _plotsAreaM2 {
     final plots = _plots;
@@ -190,8 +218,16 @@ class _IrrigationCalculatorScreenState
     return plots.fold<double>(0, (sum, p) => sum + p.widthM * p.lengthM);
   }
 
+  double? get _zonesAreaM2 {
+    final zones = _zones;
+    if (zones == null) return null;
+    return zones.fold<double>(0, (sum, zone) => sum + zone.areaM2);
+  }
+
   /// طول الخط الفرعي: أطول قطعة لو فيه أبعاد قطع، وإلا حقل «طول الخط».
   double get _lateralLengthM {
+    final layout = _dripFieldLayout;
+    if (layout != null) return layout.maxLateralLengthM;
     final plots = _plots;
     if (plots == null) return _v('latLen');
     var longest = plots.first.lengthM;
@@ -204,7 +240,84 @@ class _IrrigationCalculatorScreenState
   /// المساحة الفعلية التي سيتم تصميمها (البيفوت تُحسب من نصف القطر).
   double get _designAreaM2 => _type == IrrigationType.pivot
       ? 3.141592653589793 * _v('radius') * _v('radius')
-      : _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+      : _zonesAreaM2 ??
+            _plotsAreaM2 ??
+            IrrigationCalc.areaToM2(_v('area'), _unit);
+
+  ({double maximumM, double totalM})? _subMainLengths(
+    DripFieldLayout? layout,
+    int sectors,
+  ) {
+    if (layout == null) return null;
+    final groups = layout.sectorGroups(sectors);
+    var maximumM = 0.0;
+    var totalM = 0.0;
+    for (final group in groups) {
+      final byZone = <int, List<double>>{};
+      for (final lateral in group) {
+        byZone
+            .putIfAbsent(lateral.zoneIndex, () => <double>[])
+            .add(lateral.rowX);
+      }
+      var sectorLengthM = 0.0;
+      for (final positions in byZone.values) {
+        positions.sort();
+        final span = positions.last - positions.first;
+        sectorLengthM += span > layout.rowSpacingM ? span : layout.rowSpacingM;
+      }
+      if (sectorLengthM > maximumM) maximumM = sectorLengthM;
+      totalM += sectorLengthM;
+    }
+    return (maximumM: maximumM, totalM: totalM);
+  }
+
+  /// ميزانية الفقد الافتراضية المعلنة للتنقيط: 20% من ضغط التشغيل إجمالًا؛
+  /// 55% منها للخطوط الجانبية، والباقي للرئيسي والسبماين موزع حسب الطول.
+  ({
+    double totalM,
+    double mainM,
+    double subMainM,
+    double subMainLengthM,
+    double subMainTotalLengthM,
+  })?
+  get _dripLossBudget {
+    if (_type != IrrigationType.drip) return null;
+    final mainLengthM = _v('mainLen');
+    final lateralLengthM = _lateralLengthM;
+    final sectors = _v('sectors');
+    final headM = _v('head');
+    final areaM2 =
+        _zonesAreaM2 ??
+        _plotsAreaM2 ??
+        IrrigationCalc.areaToM2(_v('area'), _unit);
+    if (!mainLengthM.isFinite ||
+        mainLengthM <= 0 ||
+        !lateralLengthM.isFinite ||
+        lateralLengthM <= 0 ||
+        !sectors.isFinite ||
+        sectors < 1 ||
+        !headM.isFinite ||
+        headM <= 0 ||
+        !areaM2.isFinite ||
+        areaM2 <= 0) {
+      return null;
+    }
+    final sectorCount = sectors.round();
+    final lengths = _subMainLengths(_dripFieldLayout, sectorCount);
+    final subMainLengthM =
+        lengths?.maximumM ?? areaM2 / lateralLengthM / sectors;
+    final subMainTotalLengthM = lengths?.totalM ?? subMainLengthM * sectors;
+    final totalM = 0.20 * headM;
+    final mainAndSubMainM = totalM * 0.45;
+    final combinedLength = mainLengthM + subMainLengthM;
+    return (
+      totalM: totalM,
+      mainM: mainAndSubMainM * mainLengthM / combinedLength,
+      subMainM: mainAndSubMainM * subMainLengthM / combinedLength,
+      subMainLengthM: subMainLengthM,
+      subMainTotalLengthM: subMainTotalLengthM,
+    );
+  }
 
   @override
   void dispose() {
@@ -232,6 +345,7 @@ class _IrrigationCalculatorScreenState
       'emitters',
       'emitterLph',
       'sectors',
+      'parallelSectors',
       'latLen',
       'head',
     ],
@@ -356,6 +470,7 @@ class _IrrigationCalculatorScreenState
     });
     // أبعاد القطع (اختياري للتنقيط): لو موجودة بتحدد شكل الحقل والمساحة.
     List<FieldPlot>? plots;
+    List<IrrigationZone>? zones;
     if (_type == IrrigationType.drip && _ctrl('plots').text.trim().isNotEmpty) {
       try {
         plots = IrrigationDxf.parsePlots(_ctrl('plots').text);
@@ -364,10 +479,23 @@ class _IrrigationCalculatorScreenState
         return;
       }
     }
+    if (_type == IrrigationType.drip && _ctrl('zones').text.trim().isNotEmpty) {
+      if (plots != null) {
+        _snack('استخدم أبعاد المستطيلات أو إحداثيات المضلعات، مش الاتنين معًا');
+        return;
+      }
+      try {
+        zones = parseIrrigationZones(_ctrl('zones').text);
+      } on FormatException catch (e) {
+        _snack(e.message);
+        return;
+      }
+    }
     final missing = _requiredKeys
         .where(
           (k) =>
-              !(k == 'area' && plots != null) &&
+              !((k == 'area' || k == 'latLen') &&
+                  (plots != null || zones != null)) &&
               NumberUtils.tryParseDouble(_ctrl(k).text) == null,
         )
         .map((k) => _labels[k] ?? k)
@@ -377,8 +505,29 @@ class _IrrigationCalculatorScreenState
       return;
     }
 
+    DripFieldLayout? fieldLayout;
+    if (zones != null) {
+      try {
+        fieldLayout = DripFieldLayout.fromZones(
+          zones: zones,
+          rowSpacingM: _v('rowSp'),
+          plantSpacingM: _v('plantSp'),
+        );
+      } on ArgumentError catch (e) {
+        _snack('تعذر إنشاء صفوف الري: ${e.message}');
+        return;
+      }
+      if (fieldLayout.laterals.length < _v('sectors').round()) {
+        _snack(
+          'عدد القطاعات أكبر من عدد خطوط التنقيط الفعلية (${fieldLayout.laterals.length})',
+        );
+        return;
+      }
+    }
+
     if (_type != IrrigationType.pivot &&
         plots == null &&
+        zones == null &&
         (!_v('area').isFinite || _v('area') <= 0)) {
       _snack('المساحة لازم تكون أكبر من صفر');
       return;
@@ -406,6 +555,7 @@ class _IrrigationCalculatorScreenState
       if (_type == IrrigationType.drip || _type == IrrigationType.sprinkler)
         'sectors',
       if (_type == IrrigationType.drip) 'emitters',
+      if (_type == IrrigationType.drip) 'parallelSectors',
     ];
     for (final key in integerKeys) {
       final value = _v(key);
@@ -413,6 +563,10 @@ class _IrrigationCalculatorScreenState
         _snack('${_labels[key] ?? key} لازم يكون عددًا صحيحًا أكبر من صفر');
         return;
       }
+    }
+    if (_type == IrrigationType.drip && _v('parallelSectors') > _v('sectors')) {
+      _snack('عدد القطاعات المتزامنة ما ينفعش يكون أكبر من إجمالي القطاعات');
+      return;
     }
     if (_type == IrrigationType.sprinkler || _type == IrrigationType.surface) {
       final aspect = _v('aspect');
@@ -476,7 +630,9 @@ class _IrrigationCalculatorScreenState
       case IrrigationType.drip:
         {
           final area =
-              _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+              fieldLayout?.areaM2 ??
+              _plotsAreaM2 ??
+              IrrigationCalc.areaToM2(_v('area'), _unit);
           final sectors = _v('sectors').round();
           final r = IrrigationCalc.drip(
             areaM2: area,
@@ -489,16 +645,31 @@ class _IrrigationCalculatorScreenState
             intervalDays: interval,
             availableHours: _v('hours'),
             sectors: sectors,
+            concurrentSectors: _v('parallelSectors').round(),
             lateralLengthM: _lateralLengthM,
             lateralDiameterMm: _lateralDia,
             operatingHeadM: _v('head'),
+            fieldLayout: fieldLayout,
           );
           if (r == null) {
             invalid = 'تأكد إن كل القيم أكبر من صفر والكفاءة بين 1 و100%';
             break;
           }
           _needLines(lines, r.need);
-          if (plots != null) {
+          if (fieldLayout != null) {
+            lines.add(
+              IrrigationResultLine.row(
+                'مناطق الري',
+                '${fieldLayout.zones.length} منطقة — ${_fmt(fieldLayout.areaM2 / 4200)} فدان — ${fieldLayout.laterals.length} خط فعلي',
+              ),
+            );
+            lines.add(
+              IrrigationResultLine.row(
+                'مقاطع الخطوط داخل الحدود',
+                '${fieldLayout.laterals.length} مقطع فعلي — إجمالي ${_fmt(fieldLayout.totalLateralLengthM)} م — أطول مقطع ${_fmt(fieldLayout.maxLateralLengthM)} م',
+              ),
+            );
+          } else if (plots != null) {
             final plotsArea = plots.fold<double>(
               0,
               (sum, p) => sum + p.widthM * p.lengthM,
@@ -507,6 +678,15 @@ class _IrrigationCalculatorScreenState
               IrrigationResultLine.row(
                 'أبعاد القطع',
                 '${plots.length} قطعة — ${_fmt(plotsArea / 4200)} فدان',
+              ),
+            );
+          } else {
+            final widthEstimate =
+                IrrigationCalc.areaToM2(_v('area'), _unit) / _lateralLengthM;
+            lines.add(
+              IrrigationResultLine.warn(
+                'عرض الحقل في المخطط تقديري',
+                '${_fmt(widthEstimate)} م = المساحة ÷ طول الخط. اكتب أبعاد القطع الفعلية للحصول على شكل واقعي.',
               ),
             );
           }
@@ -539,10 +719,18 @@ class _IrrigationCalculatorScreenState
             )
             ..add(
               IrrigationResultLine.row(
-                'تصرف القطاع',
+                'متوسط تصرف القطاع',
                 '${_fmt(r.sectorFlowM3h)} م³/ساعة (${_fmt(r.sectorFlowM3h / 3.6)} لتر/ث)',
               ),
             );
+          if (r.sectorFlowsM3h.isNotEmpty) {
+            lines.add(
+              IrrigationResultLine.row(
+                'مدى تصرف القطاعات',
+                '${_fmt(r.sectorFlowsM3h.reduce((a, b) => a < b ? a : b), 3)}–${_fmt(r.maxSectorFlowM3h, 3)} م³/ساعة',
+              ),
+            );
+          }
           if (r.sectorsOk) {
             lines.add(
               IrrigationResultLine.ok(
@@ -587,7 +775,26 @@ class _IrrigationCalculatorScreenState
               ),
             );
           }
-          designFlow = r.sectorFlowM3h;
+          lines
+            ..add(
+              IrrigationResultLine.row(
+                'القطاعات المتزامنة',
+                '${r.concurrentSectors} من أصل $sectors',
+              ),
+            )
+            ..add(
+              IrrigationResultLine.row(
+                'زمن ري جميع القطاعات',
+                '${_fmt(r.totalRuntimeHours)} ساعة (${_fmt(r.runtimeHoursPerBatch)} ساعة لكل دفعة)',
+              ),
+            )
+            ..add(
+              IrrigationResultLine.row(
+                'تصرف التصميم للرئيسي والمضخة',
+                '${_fmt(r.designFlowM3h)} م³/ساعة',
+              ),
+            );
+          designFlow = r.designFlowM3h;
           dripResult = r;
         }
         break;
@@ -774,9 +981,11 @@ class _IrrigationCalculatorScreenState
     // الماسورة الرئيسية والمضخة
     if (_needsPump && designFlow != null) {
       final mainLen = _v('mainLen');
+      final dripBudget = _dripLossBudget;
       final pipe = IrrigationCalc.pickDiameter(
         flowM3h: designFlow,
         lengthM: mainLen > 0 ? mainLen : 1,
+        maxLossM: dripBudget?.mainM,
       );
       mainPipe = pipe;
       lines.add(const IrrigationResultLine.section('الماسورة الرئيسية'));
@@ -789,9 +998,9 @@ class _IrrigationCalculatorScreenState
         );
       } else {
         lines.add(
-          const IrrigationResultLine.warn(
-            'القطر المقترح',
-            'التصرف أكبر من أكبر قطر تجاري - قسّم على أكتر من خط',
+          IrrigationResultLine.warn(
+            'لا يوجد قطر رئيسي يحقق الحدود',
+            'أكبر قطر مختبر ${_fmt(pipe.diameterMm, 0)} مم: السرعة ${_fmt(pipe.velocityMs)} م/ث، والفقد ${_fmt(pipe.lossM)} م${dripBudget == null ? '' : ' مقابل ${_fmt(dripBudget.mainM)} م مسموح'}. لا تعتمد هذا القطر للتنفيذ؛ كبّر المواسير أو قسّم التدفق.',
           ),
         );
       }
@@ -808,24 +1017,47 @@ class _IrrigationCalculatorScreenState
           '${_fmt(mainLen, 0)} م',
         ),
       );
+      if (dripBudget != null) {
+        lines.add(
+          IrrigationResultLine.row(
+            'ميزانية فاقد الرئيسي',
+            '${_fmt(dripBudget.mainM)} م (من أصل ${_fmt(dripBudget.totalM)} م للشبكة)',
+          ),
+        );
+        lines.add(
+          IrrigationResultLine.row(
+            'أساس اختيار الأقطار',
+            'سرعة قصوى 1.5 م/ث؛ فاقد كلي 20% من ضغط التشغيل: 11% للخطوط الجانبية و9% للرئيسي والسبماين موزعة حسب الطول',
+          ),
+        );
+      }
 
       if (dripResult != null) {
-        final area = _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
-        final width = area / _lateralLengthM;
-        final sectors = _v('sectors').round();
-        final subMainLengthM = width / sectors;
+        final subMainLengthM =
+            dripBudget?.subMainLengthM ??
+            (_designAreaM2 / _lateralLengthM / _v('sectors'));
         final subMain = IrrigationCalc.pickDiameter(
-          flowM3h: dripResult.sectorFlowM3h,
+          flowM3h: dripResult.maxSectorFlowM3h,
           lengthM: subMainLengthM,
+          maxLossM: dripBudget?.subMainM,
         );
         dripSubMainLossM = subMain.lossM;
-        lines
-          ..add(
-            IrrigationResultLine.row(
+        if (subMain.ok) {
+          lines.add(
+            IrrigationResultLine.ok(
               'قطر الموزع/السبماين',
               '${_fmt(subMain.diameterMm, 0)} مم',
             ),
-          )
+          );
+        } else {
+          lines.add(
+            IrrigationResultLine.warn(
+              'لا يوجد قطر سبماين يحقق الحدود',
+              'أكبر قطر مختبر ${_fmt(subMain.diameterMm, 0)} مم: السرعة ${_fmt(subMain.velocityMs)} م/ث، والفقد ${_fmt(subMain.lossM)} م${dripBudget == null ? '' : ' مقابل ${_fmt(dripBudget.subMainM)} م مسموح'}. لا تعتمد القطر للتنفيذ.',
+            ),
+          );
+        }
+        lines
           ..add(
             IrrigationResultLine.row(
               'طول الموزع/السبماين للقطاع',
@@ -837,18 +1069,36 @@ class _IrrigationCalculatorScreenState
               'فاقد الموزع/السبماين',
               '${_fmt(dripSubMainLossM)} م',
             ),
+          )
+          ..add(
+            IrrigationResultLine.row(
+              'سرعة الموزع/السبماين',
+              '${_fmt(subMain.velocityMs)} م/ث',
+            ),
           );
       }
 
       final lateralLossM = dripResult?.lateralLossM ?? 0;
       final totalFrictionLossM = pipe.lossM + dripSubMainLossM + lateralLossM;
       if (dripResult != null) {
-        lines.add(
-          IrrigationResultLine.row(
-            'إجمالي فاقد الاحتكاك (رئيسي + سبماين + خط فرعي)',
-            '${_fmt(totalFrictionLossM)} م — تقدير محافظ للقطاع النشط',
-          ),
-        );
+        lines
+          ..add(
+            IrrigationResultLine.row(
+              'إجمالي فاقد الاحتكاك (رئيسي + سبماين + خط جانبي)',
+              '${_fmt(totalFrictionLossM)} م — تقدير محافظ للقطاع النشط',
+            ),
+          )
+          ..add(
+            totalFrictionLossM <= (dripBudget?.totalM ?? 0) + 1e-9
+                ? IrrigationResultLine.ok(
+                    'فاقد الضغط للشبكة',
+                    'ضمن حد 20% من ضغط التشغيل (${_fmt(dripBudget?.totalM ?? 0)} م)',
+                  )
+                : IrrigationResultLine.warn(
+                    'فاقد الضغط للشبكة',
+                    '${_fmt(totalFrictionLossM)} م أعلى من الحد ${_fmt(dripBudget?.totalM ?? 0)} م؛ التصميم يحتاج أقطارًا/مسارات مختلفة.',
+                  ),
+          );
       }
 
       final pump = IrrigationCalc.pump(
@@ -910,6 +1160,7 @@ class _IrrigationCalculatorScreenState
       mainPipe: mainPipe,
       pump: pumpResult,
       dripSubMainLossM: dripSubMainLossM,
+      fieldLayout: fieldLayout,
     );
 
     final bom = _buildBom(
@@ -919,6 +1170,7 @@ class _IrrigationCalculatorScreenState
       pivot: pivotResult,
       pump: pumpResult,
       mainPipe: mainPipe,
+      fieldLayout: fieldLayout,
     );
     if (bom != null) {
       lines
@@ -940,6 +1192,7 @@ class _IrrigationCalculatorScreenState
             pumpResult: pumpResult,
             drip: dripResult,
             dripSubMainLossM: dripSubMainLossM,
+            fieldLayout: fieldLayout,
           );
 
     setState(() {
@@ -959,34 +1212,50 @@ class _IrrigationCalculatorScreenState
     required PipeChoice? mainPipe,
     required PumpResult? pump,
     required double dripSubMainLossM,
+    required DripFieldLayout? fieldLayout,
   }) {
     if (drip != null) {
-      final area = _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+      final area =
+          fieldLayout?.areaM2 ??
+          _plotsAreaM2 ??
+          IrrigationCalc.areaToM2(_v('area'), _unit);
       final length = _lateralLengthM;
       final width = area / length;
       final sectors = _v('sectors').round();
+      final dripBudget = _dripLossBudget;
+      final subMainLengths = _subMainLengths(fieldLayout, sectors);
       final subMain = IrrigationCalc.pickDiameter(
-        flowM3h: drip.sectorFlowM3h,
-        lengthM: width / sectors > 0 ? width / sectors : width,
+        flowM3h: drip.maxSectorFlowM3h,
+        lengthM:
+            subMainLengths?.maximumM ??
+            (width / sectors > 0 ? width / sectors : width),
+        maxLossM: dripBudget?.subMainM,
       );
       return IrrigationDxf.drip(
         widthM: width,
         lengthM: length,
         plots: _plots,
+        fieldLayout: fieldLayout,
+        sectorFlowsM3h: drip.sectorFlowsM3h,
         rowSpacingM: _v('rowSp'),
         plantSpacingM: _v('plantSp'),
         emittersPerPlant: _v('emitters').round(),
         sectors: sectors,
+        concurrentSectors: drip.concurrentSectors,
         mainPipeMm: mainPipe?.diameterMm.round(),
+        mainPipeOk: mainPipe?.ok ?? false,
         subMainPipeMm: subMain.diameterMm.round(),
+        subMainPipeOk: subMain.ok,
         lateralPipeMm: _lateralDia,
         mainLengthM: _v('mainLen'),
         emitterLph: _v('emitterLph'),
         sectorFlowM3h: drip.sectorFlowM3h,
+        designFlowM3h: drip.designFlowM3h,
         pumpKw: pump?.recommendedMotorKw,
         requiredPumpHeadM: pump?.totalHeadM,
         totalNetworkLossM:
             drip.lateralLossM + dripSubMainLossM + (mainPipe?.lossM ?? 0),
+        dimensionsEstimated: _plots == null && fieldLayout == null,
       );
     }
     if (sprinkler != null) {
@@ -1021,13 +1290,29 @@ class _IrrigationCalculatorScreenState
     required PivotResult? pivot,
     required PumpResult? pump,
     required PipeChoice? mainPipe,
+    required DripFieldLayout? fieldLayout,
   }) {
     final mainDiameter = mainPipe?.diameterMm ?? 50;
     switch (_type) {
       case IrrigationType.drip:
         if (drip == null) return null;
+        final dripBudget = _dripLossBudget;
+        final sectors = _v('sectors').round();
+        final subMainLengths = _subMainLengths(fieldLayout, sectors);
+        final subMainLengthM =
+            subMainLengths?.maximumM ??
+            dripBudget?.subMainLengthM ??
+            (_designAreaM2 / _lateralLengthM / sectors);
+        final subMain = IrrigationCalc.pickDiameter(
+          flowM3h: drip.maxSectorFlowM3h,
+          lengthM: subMainLengthM,
+          maxLossM: dripBudget?.subMainM,
+        );
         return IrrigationBomService.buildDrip(
-          areaM2: _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit),
+          areaM2:
+              fieldLayout?.areaM2 ??
+              _plotsAreaM2 ??
+              IrrigationCalc.areaToM2(_v('area'), _unit),
           lateralTotalLengthM: drip.lateralTotalLengthM,
           totalEmitters: drip.totalEmitters,
           emitterLph: _v('emitterLph'),
@@ -1035,8 +1320,17 @@ class _IrrigationCalculatorScreenState
           lateralDiameterMm: _lateralDia,
           mainLengthM: _v('mainLen'),
           mainDiameterMm: mainDiameter,
-          sectors: _v('sectors').round(),
+          sectors: sectors,
           sectorFlowM3h: drip.sectorFlowM3h,
+          concurrentSectors: drip.concurrentSectors,
+          maxSectorFlowM3h: drip.maxSectorFlowM3h,
+          designFlowM3h: drip.designFlowM3h,
+          subMainLengthM: subMainLengthM,
+          subMainTotalLengthM:
+              subMainLengths?.totalM ?? dripBudget?.subMainTotalLengthM,
+          subMainDiameterMm: subMain.diameterMm,
+          mainPipeOk: mainPipe?.ok ?? false,
+          subMainPipeOk: subMain.ok,
           motorKw: pump?.recommendedMotorKw,
           motorHp: pump?.recommendedMotorHp,
           totalHeadM: pump?.totalHeadM,
@@ -1110,36 +1404,51 @@ class _IrrigationCalculatorScreenState
     required PumpResult? pumpResult,
     required DripResult? drip,
     required double dripSubMainLossM,
+    required DripFieldLayout? fieldLayout,
   }) {
     final mainLengthM = _v('mainLen');
     final fieldZ = _v('groundZ');
     final pumpZ = _v('pumpZ');
     switch (_type) {
       case IrrigationType.drip:
-        final area = _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+        final area =
+            fieldLayout?.areaM2 ??
+            _plotsAreaM2 ??
+            IrrigationCalc.areaToM2(_v('area'), _unit);
         final length = _lateralLengthM;
         final width = area / length;
         final sectors = _v('sectors').round();
+        final dripBudget = _dripLossBudget;
+        final subMainLengths = _subMainLengths(fieldLayout, sectors);
         final subMain = IrrigationCalc.pickDiameter(
-          flowM3h: designFlow ?? 0,
-          lengthM: width / sectors > 0 ? width / sectors : width,
+          flowM3h: drip?.maxSectorFlowM3h ?? 0,
+          lengthM:
+              subMainLengths?.maximumM ??
+              (width / sectors > 0 ? width / sectors : width),
+          maxLossM: dripBudget?.subMainM,
         );
         return IrrigationDxf3d.drip(
           widthM: width,
           lengthM: length,
           plots: _plots,
+          fieldLayout: fieldLayout,
+          sectorFlowsM3h: drip?.sectorFlowsM3h,
           rowSpacingM: _v('rowSp'),
           plantSpacingM: _v('plantSp'),
           emittersPerPlant: _v('emitters').round(),
           emitterLph: _v('emitterLph'),
           sectors: sectors,
+          concurrentSectors: drip?.concurrentSectors ?? 1,
           mainLengthM: mainLengthM,
           mainPipeMm: mainPipeChoice?.diameterMm ?? 50,
+          mainPipeOk: mainPipeChoice?.ok ?? false,
           subMainPipeMm: subMain.diameterMm,
+          subMainPipeOk: subMain.ok,
           lateralPipeMm: _lateralDia,
           fieldZ: fieldZ,
           pumpZ: pumpZ,
-          sectorFlowM3h: designFlow ?? 0,
+          sectorFlowM3h: drip?.sectorFlowM3h ?? 0,
+          designFlowM3h: drip?.designFlowM3h,
           pumpKw: pumpResult?.recommendedMotorKw ?? 0,
           requiredPumpHeadM: pumpResult?.totalHeadM,
           totalNetworkLossM: pumpResult == null
@@ -1147,6 +1456,7 @@ class _IrrigationCalculatorScreenState
               : (mainPipeChoice?.lossM ?? 0) +
                     dripSubMainLossM +
                     (drip?.lateralLossM ?? 0),
+          dimensionsEstimated: _plots == null && fieldLayout == null,
         );
       case IrrigationType.sprinkler:
         final area = IrrigationCalc.areaToM2(_v('area'), _unit);
@@ -1431,8 +1741,13 @@ class _IrrigationCalculatorScreenState
               ),
             ),
             _gap(),
-            _two(_field('sectors'), _field('head', suffix: 'م')),
+            _two(_field('sectors'), _field('parallelSectors')),
             _gap(),
+            _field('head', suffix: 'م'),
+            _gap(),
+            _hint(
+              'تصرف الرئيسي والمضخة = تصرف القطاع الواحد × القطاعات المتزامنة. زمن الري الكلي يُحسب على دفعات حسب هذا العدد.',
+            ),
             TextField(
               controller: _ctrl('plots'),
               textDirection: TextDirection.ltr,
@@ -1440,7 +1755,20 @@ class _IrrigationCalculatorScreenState
               decoration: _dec('أبعاد القطع (اختياري)'),
             ),
             _hint(
-              'لو الأرض أكتر من قطعة: اكتب العرضxالطول بالأمتار لكل قطعة مفصولة بفاصلة، مثال: 50x200، 30x150. لو كتبتها بتلغي المساحة وطول الخط.',
+              'للحقول المستطيلة فقط: العرضxالطول بالمتر، وافصل القطع بفاصلة، مثال 50x200، 30x150. لا تكتب الأبعاد المستطيلة مع المضلع في نفس التصميم.',
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _ctrl('zones'),
+              minLines: 3,
+              maxLines: 6,
+              keyboardType: TextInputType.multiline,
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.newline,
+              decoration: _dec('إحداثيات مناطق الري غير المنتظمة (اختياري)'),
+            ),
+            _hint(
+              'اكتب نقاط كل مضلع x,y بالمتر المحلي مفصولة بفاصلة منقوطة، مثال: 0,0; 0,50; 100,50; 100,0. افصل المناطق المستقلة بعلامة |. المضلع يُغلق تلقائيًا، ومساحته تحدد المساحة والخطوط المقصوصة؛ لازم تكون كل منطقة بسيطة وغير متداخلة.',
             ),
           ];
         }

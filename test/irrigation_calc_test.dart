@@ -1,6 +1,28 @@
 import 'package:agri_app/utils/irrigation_calc.dart';
 import 'package:agri_app/utils/dxf_export.dart';
+import 'package:agri_app/utils/irrigation_field_geometry.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+int _entityCount(String dxf, String type, String layer) => RegExp(
+  '0\\n${RegExp.escape(type)}\\n8\\n${RegExp.escape(layer)}\\n',
+).allMatches(dxf).length;
+
+List<double> _textHeights(String dxf) {
+  final lines = dxf.split('\n');
+  final heights = <double>[];
+  for (var i = 0; i + 1 < lines.length; i++) {
+    if (lines[i] != '0' || lines[i + 1] != 'TEXT') continue;
+    for (var j = i + 2; j + 1 < lines.length; j += 2) {
+      final code = int.tryParse(lines[j].trim());
+      if (code == 0) break;
+      if (code == 40) {
+        final height = double.tryParse(lines[j + 1].trim());
+        if (height != null) heights.add(height);
+      }
+    }
+  }
+  return heights;
+}
 
 void main() {
   group('IrrigationCalc', () {
@@ -39,6 +61,63 @@ void main() {
       expect(r!.plants, 8400);
     });
 
+    test('drip batches sectors according to the concurrent-sector setting', () {
+      DripResult? calculate(int concurrentSectors) => IrrigationCalc.drip(
+        areaM2: 4200,
+        rowSpacingM: 1,
+        plantSpacingM: 0.5,
+        emittersPerPlant: 1,
+        emitterLph: 4,
+        etcMmDay: 5,
+        efficiency: 0.9,
+        intervalDays: 1,
+        availableHours: 3,
+        sectors: 5,
+        concurrentSectors: concurrentSectors,
+        lateralLengthM: 50,
+        lateralDiameterMm: 16,
+        operatingHeadM: 10,
+      );
+
+      final sequential = calculate(1);
+      final parallel = calculate(2);
+      expect(sequential, isNotNull);
+      expect(parallel, isNotNull);
+      expect(sequential!.sectorsOk, isFalse);
+      expect(parallel!.sectorsOk, isTrue);
+      expect(parallel.concurrentSectors, 2);
+      expect(
+        parallel.totalRuntimeHours,
+        closeTo(3 * parallel.runtimeHoursPerBatch, 1e-9),
+      );
+      expect(parallel.sectorFlowM3h, closeTo(sequential.sectorFlowM3h, 1e-9));
+      expect(calculate(6), isNull);
+    });
+
+    test(
+      'pipe sizing respects the pressure-loss budget at simultaneous flow',
+      () {
+        final oneSector = IrrigationCalc.pickDiameter(
+          flowM3h: 50.4,
+          lengthM: 200,
+          maxLossM: 0.9,
+        );
+        final fiveConcurrent = IrrigationCalc.pickDiameter(
+          flowM3h: 252,
+          lengthM: 200,
+          maxLossM: 0.9,
+        );
+
+        expect(oneSector.ok, isTrue);
+        expect(oneSector.diameterMm, 160);
+        expect(oneSector.lossM, lessThanOrEqualTo(0.9));
+        expect(fiveConcurrent.diameterMm, 315);
+        expect(fiveConcurrent.ok, isTrue);
+        expect(fiveConcurrent.velocityMs, lessThan(1.5));
+        expect(fiveConcurrent.lossM, lessThanOrEqualTo(0.9));
+      },
+    );
+
     test(
       'pump TDH includes the aggregated main, submain and lateral losses',
       () {
@@ -73,6 +152,34 @@ void main() {
       expect(dxf.trimRight().endsWith('EOF'), isTrue);
     });
 
+    test('DXF uses metric units and preserves Arabic Unicode text', () {
+      final builder = DxfBuilder()..text('NOTES', 7, 0, 0, 0.5, 'مخطط ري');
+      final dxf = builder.build();
+
+      expect(dxf, contains('AC1021'));
+      expect(dxf, contains('9\n\$INSUNITS\n70\n6\n'));
+      expect(dxf, contains('9\n\$MEASUREMENT\n70\n1\n'));
+      expect(dxf, contains('مخطط ري'));
+    });
+
+    test('9000 x 56 m regression caps text and samples emitter symbols', () {
+      final dxf = IrrigationDxf.drip(
+        widthM: 9000,
+        lengthM: 56,
+        rowSpacingM: 1,
+        plantSpacingM: 1,
+        emittersPerPlant: 1,
+        dimensionsEstimated: true,
+      );
+
+      expect(dxf, contains('FIELD WIDTH ESTIMATED'));
+      expect(dxf, contains('Emitter markers: 5000/280000'));
+      expect(_entityCount(dxf, 'CIRCLE', 'EMITTER'), 5000);
+      expect(_textHeights(dxf), isNotEmpty);
+      expect(_textHeights(dxf).every((height) => height <= 0.75), isTrue);
+      expect(dxf, isNot(contains('40\n225')));
+    });
+
     test('DXF drip details: blocks, diameters, schedule', () {
       final dxf = IrrigationDxf.drip(
         widthM: 42,
@@ -81,6 +188,7 @@ void main() {
         plantSpacingM: 1,
         emittersPerPlant: 1,
         sectors: 2,
+        concurrentSectors: 2,
         mainPipeMm: 110,
         subMainPipeMm: 90,
         lateralPipeMm: 16,
@@ -98,6 +206,8 @@ void main() {
       expect(dxf, contains('Size: 4 INCH'));
       expect(dxf, contains('BLOCK SCHEDULE'));
       expect(dxf, contains('PUMP'));
+      expect(dxf, contains('Concurrent sectors: 2'));
+      expect(dxf, contains('Main design flow: 50.4 m3/h'));
       expect(dxf.trimRight().endsWith('EOF'), isTrue);
     });
 
@@ -134,6 +244,61 @@ void main() {
       expect(dxf, contains('Block: D-V02'));
       // 50*200 + 30*150 = 14500 m2 = 3.4524 Fed
       expect(dxf, contains('3.4524 Fed'));
+      expect(dxf.trimRight().endsWith('EOF'), isTrue);
+    });
+
+    test('triangular field geometry drives hydraulics and 2D DXF', () {
+      final layout = DripFieldLayout.fromZones(
+        zones: [
+          IrrigationZone([PointM(0, 0), PointM(0, 10), PointM(10, 0)]),
+        ],
+        rowSpacingM: 2,
+        plantSpacingM: 1,
+      );
+      final result = IrrigationCalc.drip(
+        areaM2: layout.areaM2,
+        rowSpacingM: 2,
+        plantSpacingM: 1,
+        emittersPerPlant: 2,
+        emitterLph: 4,
+        etcMmDay: 4,
+        efficiency: 0.9,
+        intervalDays: 1,
+        availableHours: 12,
+        sectors: 2,
+        concurrentSectors: 2,
+        lateralLengthM: layout.maxLateralLengthM,
+        lateralDiameterMm: 16,
+        operatingHeadM: 10,
+        fieldLayout: layout,
+      );
+
+      expect(result, isNotNull);
+      expect(layout.areaM2, 50);
+      expect(layout.laterals.length, 5);
+      expect(result!.plants, layout.totalPlants);
+      expect(result.lateralTotalLengthM, layout.totalLateralLengthM);
+      expect(result.designFlowM3h, closeTo(result.totalFlowM3h, 1e-9));
+
+      final dxf = IrrigationDxf.drip(
+        widthM: 10,
+        lengthM: 9,
+        rowSpacingM: 2,
+        plantSpacingM: 1,
+        emittersPerPlant: 2,
+        sectors: 2,
+        concurrentSectors: 2,
+        fieldLayout: layout,
+        sectorFlowsM3h: result.sectorFlowsM3h,
+        sectorFlowM3h: result.sectorFlowM3h,
+        designFlowM3h: result.designFlowM3h,
+      );
+
+      expect(_entityCount(dxf, 'LINE', 'FIELD'), 3);
+      expect(_entityCount(dxf, 'LINE', 'LATERAL'), 5);
+      expect(dxf, contains('Field coordinates: meters'));
+      expect(dxf, contains('Sector 1 flow:'));
+      expect(dxf, contains('Main design flow:'));
       expect(dxf.trimRight().endsWith('EOF'), isTrue);
     });
   });
