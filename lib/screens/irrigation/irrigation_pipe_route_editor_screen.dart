@@ -31,6 +31,7 @@ class _IrrigationPipeRouteEditorScreenState
 
   IrrigationPipeRoute? get route {
     if (points.length < 2) return null;
+    final parsedFlow = double.tryParse(flow.trim());
     return IrrigationPipeRoute(
       id: 'pipe-route-${DateTime.now().millisecondsSinceEpoch}',
       points: points
@@ -42,13 +43,23 @@ class _IrrigationPipeRouteEditorScreenState
       diameterMm: double.tryParse(diameter) ?? 100,
       material: material,
       zoneId: zoneId,
-      designFlowLpm: double.tryParse(flow) ?? 0,
+      designFlowLpm:
+          parsedFlow != null && parsedFlow.isFinite && parsedFlow > 0
+              ? parsedFlow
+              : null,
     );
   }
 
   void save() {
     final value = route;
     if (value == null) return;
+    final parsedFlow = double.tryParse(flow.trim());
+    if (parsedFlow == null || !parsedFlow.isFinite || parsedFlow <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اكتب تصرفًا أكبر من صفر (لتر/دقيقة).')),
+      );
+      return;
+    }
     Navigator.pop(context, value);
   }
 

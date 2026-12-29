@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'package:file_selector/file_selector.dart' show XTypeGroup, openFile;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,7 +14,11 @@ import '../../services/irrigation_planner_service.dart'
     show IrrigationGrowthStage, IrrigationGrowthStageLabel;
 import '../../utils/dxf_export.dart';
 import '../../utils/dxf_3d_export.dart';
+import '../../utils/dxf_import.dart';
 import '../../utils/irrigation_calc.dart';
+import '../../utils/site_irrigation_layout.dart';
+import '../../utils/site_layout_dxf.dart';
+import '../../utils/site_plan_dxf.dart';
 import '../../utils/number_utils.dart';
 import 'irrigation_bom_screen.dart';
 import 'irrigation_calculator_widgets.dart';
@@ -70,6 +77,10 @@ class _IrrigationCalculatorScreenState
     'minor': '10',
     'pumpEff': '65',
     'motorEff': '90',
+    'siteBoundary': '',
+    'levels': '',
+    'waterXY': '',
+    'powerXY': '',
   };
 
   static const _labels = <String, String>{
@@ -119,6 +130,14 @@ class _IrrigationCalculatorScreenState
   IrrigationBom? _bom;
   String? _dxf;
   String? _dxf3d;
+  String? _dxfSite;
+  SiteIrrigationLayout? _layout;
+  String? _surveyNote;
+  String _powerType = 'electricity';
+  PipeChoice? _mainPipe;
+  PipeChoice? _subMainPipe;
+  double? _networkLossM;
+  PumpResult? _pumpResult;
   bool _isExporting = false;
 
   TextEditingController _ctrl(String key) => _c.putIfAbsent(
@@ -199,10 +218,24 @@ class _IrrigationCalculatorScreenState
     return longest;
   }
 
-  /// المساحة الفعلية التي سيتم تصميمها (البيفوت تُحسب من نصف القطر).
-  double get _designAreaM2 => _type == IrrigationType.pivot
-      ? 3.141592653589793 * _v('radius') * _v('radius')
-      : _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+  /// حدود الأرض المكتوبة في حقل الإحداثيات (من ملف الرفع أو يدويًا).
+  List<SitePoint>? get _siteBoundary {
+    try {
+      return SitePlanDxf.parseBoundary(_ctrl('siteBoundary').text);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// المساحة الفعلية التي سيتم تصميمها (حدود الرفع، أو القطع، أو المساحة، أو البيفوت).
+  double get _designAreaM2 {
+    if (_type == IrrigationType.pivot) {
+      return 3.141592653589793 * _v('radius') * _v('radius');
+    }
+    final boundary = _siteBoundary;
+    if (boundary != null) return SitePlanDxf.polygonAreaM2(boundary);
+    return _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
+  }
 
   @override
   void dispose() {
@@ -267,6 +300,12 @@ class _IrrigationCalculatorScreenState
       _bom = null;
       _dxf = null;
       _dxf3d = null;
+      _dxfSite = null;
+      _layout = null;
+      _mainPipe = null;
+      _subMainPipe = null;
+      _networkLossM = null;
+      _pumpResult = null;
     });
   }
 
@@ -342,9 +381,25 @@ class _IrrigationCalculatorScreenState
         return;
       }
     }
+    // بيانات الموقع (اختيارية) لمخطط الموقع والمناسيب.
+    List<SitePoint>? siteBoundaryInput;
+    SiteElevationGrid? siteGridInput;
+    SitePoint? waterInput;
+    SitePoint? powerInput;
+    try {
+      siteBoundaryInput = SitePlanDxf.parseBoundary(_ctrl('siteBoundary').text);
+      siteGridInput = SitePlanDxf.parseElevationGrid(_ctrl('levels').text);
+      waterInput = SitePlanDxf.parsePoint(_ctrl('waterXY').text);
+      powerInput = SitePlanDxf.parsePoint(_ctrl('powerXY').text);
+    } on FormatException catch (e) {
+      _snack(e.message);
+      return;
+    }
+
     final missing = _requiredKeys
         .where((k) =>
-            !(k == 'area' && plots != null) &&
+            !(k == 'area' &&
+                (plots != null || siteBoundaryInput != null)) &&
             NumberUtils.tryParseDouble(_ctrl(k).text) == null)
         .map((k) => _labels[k] ?? k)
         .toList();
@@ -355,8 +410,17 @@ class _IrrigationCalculatorScreenState
 
     if (_type != IrrigationType.pivot &&
         plots == null &&
+        siteBoundaryInput == null &&
         (!_v('area').isFinite || _v('area') <= 0)) {
       _snack('المساحة لازم تكون أكبر من صفر');
+      return;
+    }
+    final boundaryArea = siteBoundaryInput == null
+        ? null
+        : SitePlanDxf.polygonAreaM2(siteBoundaryInput);
+    if (boundaryArea != null &&
+        (!boundaryArea.isFinite || boundaryArea <= 0)) {
+      _snack('إحداثيات حدود الأرض مساحتها صفر — راجع النقاط');
       return;
     }
     if (!IrrigationAgronomy.isAreaSupported(_designAreaM2)) {
@@ -426,13 +490,62 @@ class _IrrigationCalculatorScreenState
       }
     }
 
+    DripResult? dripResult;
+    SprinklerResult? sprinklerResult;
+    SurfaceResult? surfaceResult;
+    PivotResult? pivotResult;
+    PipeChoice? mainPipe;
+    PipeChoice? subMainPipe;
+    PumpResult? pumpResult;
+    double? designFlow;
+    var lateralLossM = 0.0;
+    SiteIrrigationLayout? layout;
+
     String? invalid;
     switch (_type) {
       case IrrigationType.drip:
         {
-          final area =
-              _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
-          final sectors = _v('sectors').round();
+          final boundary = siteBoundaryInput;
+          if (boundary != null) {
+            try {
+              layout = SiteIrrigationLayout.plan(
+                boundary: boundary,
+                rowSpacingM: _v('rowSp'),
+                plantSpacingM: _v('plantSp'),
+                emittersPerPlant: _v('emitters').round(),
+                sectors: _v('sectors').round(),
+                waterSource: waterInput,
+                pumpDistanceM: _v('mainLen'),
+              );
+            } on ArgumentError catch (e) {
+              invalid = e.message?.toString() ?? 'حدود الأرض غير صالحة للتخطيط';
+              break;
+            }
+          }
+          final area = layout?.areaM2 ??
+              boundaryArea ??
+              _plotsAreaM2 ??
+              IrrigationCalc.areaToM2(_v('area'), _unit);
+          final sectors = layout?.blockCount ?? _v('sectors').round();
+          // سبماين تقديري قبل حساب الخط الفرعي عشان فاقده يدخل في تصرف آخر نقاط.
+          final lateralLength = layout?.maxLateralLengthM ?? _lateralLengthM;
+          final width = lateralLength > 0 ? area / lateralLength : 0.0;
+          final subMainLength = layout?.maxSubMainLengthM ??
+              (width / sectors > 0 ? width / sectors : width);
+          final plantsEstimate = _v('rowSp') > 0 && _v('plantSp') > 0
+              ? area / (_v('rowSp') * _v('plantSp'))
+              : 0.0;
+          final sectorFlowEstimate = plantsEstimate *
+              _v('emitters') *
+              _v('emitterLph') /
+              1000 /
+              sectors;
+          if (sectorFlowEstimate > 0 && subMainLength > 0) {
+            subMainPipe = IrrigationCalc.pickDiameter(
+              flowM3h: sectorFlowEstimate,
+              lengthM: subMainLength,
+            );
+          }
           final r = IrrigationCalc.drip(
             areaM2: area,
             rowSpacingM: _v('rowSp'),
@@ -444,9 +557,10 @@ class _IrrigationCalculatorScreenState
             intervalDays: interval,
             availableHours: _v('hours'),
             sectors: sectors,
-            lateralLengthM: _lateralLengthM,
+            lateralLengthM: lateralLength,
             lateralDiameterMm: _lateralDia,
             operatingHeadM: _v('head'),
+            otherLossM: subMainPipe?.lossM ?? 0,
           );
           if (r == null) {
             invalid = 'تأكد إن كل القيم أكبر من صفر والكفاءة بين 1 و100%';
@@ -474,8 +588,22 @@ class _IrrigationCalculatorScreenState
             lines.add(IrrigationResultLine.warn('القطاعات',
                 'الوقت لا يكفي: أقصى عدد قطاعات ${r.maxSectors}، زوّد الساعات أو قلّل القطاعات'));
           }
+          if (layout != null) {
+            lines
+              ..add(const IrrigationResultLine.section('تخطيط الشبكة من حدود الأرض'))
+              ..add(IrrigationResultLine.row('عدد الخطوط الفرعية (الخراطيم)', '${layout.lateralCount}'))
+              ..add(IrrigationResultLine.row('إجمالي أطوال الخراطيم', '${_fmt(layout.totalLateralLengthM, 0)} م'))
+              ..add(IrrigationResultLine.row('أطول خط فرعي', '${_fmt(layout.maxLateralLengthM)} م'))
+              ..add(IrrigationResultLine.row('القطاعات (بلوكات)', '${layout.blockCount}'))
+              ..add(IrrigationResultLine.row('أطول سبماين', '${_fmt(layout.maxSubMainLengthM)} م'))
+              ..add(IrrigationResultLine.row('عدد النباتات بإحداثياتها', '${layout.plantCount}'))
+              ..add(IrrigationResultLine.row('تباعد الخطوط الفعلي', '${_fmt(layout.rowSpacingM)} م'))
+              ..add(IrrigationResultLine.row('اتجاه الخراطيم', '${_fmt(layout.rotationDegrees, 1)}°'));
+          }
           lines
             ..add(const IrrigationResultLine.section('الخطوط الفرعية'))
+            ..add(IrrigationResultLine.row('القطر الداخلي للخط',
+                '${_fmt(r.lateralInternalDiameterMm, 1)} مم (خارجي ${_fmt(_lateralDia, 0)} مم)'))
             ..add(IrrigationResultLine.row('تصرف الخط', '${_fmt(r.lateralFlowM3h, 3)} م³/ساعة'))
             ..add(IrrigationResultLine.row('تصرف آخر نقاط', '${_fmt(r.endEmitterFlowPct, 1)}%'));
           if (r.lateralOk) {
@@ -486,13 +614,16 @@ class _IrrigationCalculatorScreenState
                 '${_fmt(r.lateralLossM)} م أكبر من المسموح ${_fmt(r.allowedLateralLossM)} - قصّر الخط أو كبّر القطر'));
           }
           designFlow = r.sectorFlowM3h;
+          lateralLossM = r.lateralLossM;
           dripResult = r;
         }
         break;
       case IrrigationType.sprinkler:
         {
           final area = IrrigationCalc.areaToM2(_v('area'), _unit);
+          final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
           final infil = NumberUtils.tryParseDouble(_ctrl('infil').text);
+          final sectors = _v('sectors').round();
           final r = IrrigationCalc.sprinkler(
             areaM2: area,
             sprinklerM3h: _v('spr'),
@@ -502,8 +633,11 @@ class _IrrigationCalculatorScreenState
             efficiency: eff,
             intervalDays: interval,
             availableHours: _v('hours'),
-            sectors: _v('sectors').round(),
+            sectors: sectors,
             infiltrationMmH: infil,
+            fieldWidthM: dims.width,
+            fieldLengthM: dims.length,
+            operatingHeadM: _v('head'),
           );
           if (r == null) {
             invalid = 'تأكد إن كل القيم أكبر من صفر والكفاءة بين 1 و100%';
@@ -529,6 +663,26 @@ class _IrrigationCalculatorScreenState
                 : const IrrigationResultLine.warn('معدل الإضافة مقابل التسرب',
                     'أعلى من معدل تسرب التربة - هيحصل جريان سطحي'));
           }
+          if (r.lateralLossM != null) {
+            lines
+              ..add(const IrrigationResultLine.section('الخطوط الفرعية'))
+              ..add(IrrigationResultLine.row('عدد الخطوط × الرشاشات',
+                  '${r.columns ?? '-'} × ${r.rows ?? '-'}'))
+              ..add(IrrigationResultLine.row('قطر الخط الفرعي',
+                  '${_fmt(r.lateralPipeMm ?? 0, 0)} مم'))
+              ..add(IrrigationResultLine.row('تصرف الخط',
+                  '${_fmt(r.lateralFlowM3h ?? 0, 3)} م³/ساعة'));
+            lines.add(r.lateralOk
+                ? IrrigationResultLine.ok('فاقد الضغط في الخط',
+                    '${_fmt(r.lateralLossM!)} م (المسموح ${_fmt(r.allowedLateralLossM ?? 0)})')
+                : IrrigationResultLine.warn('فاقد الضغط في الخط',
+                    '${_fmt(r.lateralLossM!)} م أكبر من المسموح ${_fmt(r.allowedLateralLossM ?? 0)} - كبّر القطر أو قصّر الخط'));
+            lateralLossM = r.lateralLossM!;
+          }
+          subMainPipe = IrrigationCalc.pickDiameter(
+            flowM3h: r.sectorFlowM3h,
+            lengthM: dims.width / sectors > 0 ? dims.width / sectors : dims.width,
+          );
           designFlow = r.sectorFlowM3h;
           sprinklerResult = r;
         }
@@ -556,6 +710,7 @@ class _IrrigationCalculatorScreenState
           lines.add(r.ok
               ? const IrrigationResultLine.ok('الوقت', 'يكفي في الساعات المتاحة')
               : const IrrigationResultLine.warn('الوقت', 'أكبر من الساعات المتاحة - زوّد التصرف أو قسّم الحقل'));
+          designFlow = r.flowM3h;
           surfaceResult = r;
         }
         break;
@@ -594,15 +749,16 @@ class _IrrigationCalculatorScreenState
       return;
     }
 
-    // الماسورة الرئيسية والمضخة
-    if (_needsPump && designFlow != null) {
+    // الماسورة الرئيسية والسبماين والمضخة
+    if (designFlow != null) {
       final mainLen = _v('mainLen');
       final pipe = IrrigationCalc.pickDiameter(
           flowM3h: designFlow, lengthM: mainLen > 0 ? mainLen : 1);
       mainPipe = pipe;
       lines.add(const IrrigationResultLine.section('الماسورة الرئيسية'));
       if (pipe.ok) {
-        lines.add(IrrigationResultLine.ok('القطر المقترح', '${_fmt(pipe.diameterMm, 0)} مم'));
+        lines.add(IrrigationResultLine.ok('القطر المقترح',
+            '${_fmt(pipe.diameterMm, 0)} مم خارجي (${_fmt(pipe.internalDiameterMm, 1)} مم داخلي)'));
       } else {
         lines.add(const IrrigationResultLine.warn('القطر المقترح',
             'التصرف أكبر من أكبر قطر تجاري - قسّم على أكتر من خط'));
@@ -611,30 +767,73 @@ class _IrrigationCalculatorScreenState
         ..add(IrrigationResultLine.row('السرعة', '${_fmt(pipe.velocityMs)} م/ث'))
         ..add(IrrigationResultLine.row('فاقد الاحتكاك', '${_fmt(pipe.lossM)} م'));
       lines.add(IrrigationResultLine.row('طول الماسورة الرئيسية', '${_fmt(mainLen, 0)} م'));
+      if (subMainPipe != null) {
+        lines.add(IrrigationResultLine.row('السبماين',
+            'قطر ${_fmt(subMainPipe.diameterMm, 0)} مم — فاقد ${_fmt(subMainPipe.lossM)} م'));
+      }
+      final networkLoss =
+          pipe.lossM + (subMainPipe?.lossM ?? 0) + lateralLossM;
+      lines.add(IrrigationResultLine.row('إجمالي فواقد الشبكة',
+          '${_fmt(networkLoss)} م (رئيسية + سبماين + خطوط فرعية)'));
 
-      final pump = IrrigationCalc.pump(
+      final elevationDelta = _v('groundZ') - _v('pumpZ');
+      final effectiveLift = _v('lift') + elevationDelta;
+      if (elevationDelta != 0) {
+        lines.add(IrrigationResultLine.row('فرق منسوب الحقل عن المضخة',
+            '${_fmt(elevationDelta)} م ${elevationDelta > 0 ? '(مضاف للارتفاع الاستاتيكي)' : '(بيقلل الارتفاع الاستاتيكي)'}'));
+      }
+
+      final pump = _needsPump ? IrrigationCalc.pump(
         flowM3h: designFlow,
-        staticLiftM: _v('lift'),
+        staticLiftM: effectiveLift,
         operatingHeadM: _v('head'),
-        frictionLossM: pipe.lossM,
+        frictionLossM: networkLoss,
         minorLossPct: _v('minor'),
         equipmentLossM: _v('equip'),
         pumpEfficiency: _v('pumpEff') / 100,
         motorEfficiency: _v('motorEff') / 100,
-      );
+      ) : null;
       pumpResult = pump;
-      lines.add(const IrrigationResultLine.section('المضخة'));
-      if (pump == null) {
+      if (_needsPump) {
+        lines.add(const IrrigationResultLine.section('المضخة'));
+        if (pump == null) {
         lines.add(const IrrigationResultLine.warn('المضخة', 'تأكد من الكفاءات (1 إلى 100%) وإن الفواقد مش سالبة'));
       } else {
         lines
+          ..add(IrrigationResultLine.row('الارتفاع الاستاتيكي الفعلي',
+              '${_fmt(effectiveLift)} م'))
           ..add(IrrigationResultLine.row('الضغط الكلي المطلوب', '${_fmt(pump.totalHeadM)} م'))
           ..add(IrrigationResultLine.row('التصرف', '${_fmt(designFlow)} م³/ساعة'))
           ..add(IrrigationResultLine.row('القدرة الهيدروليكية', '${_fmt(pump.hydraulicKw)} كيلوواط'))
           ..add(IrrigationResultLine.row('قدرة عمود المضخة', '${_fmt(pump.shaftKw)} كيلوواط'))
           ..add(IrrigationResultLine.ok('المحرك المقترح (مع هامش 15%)',
               '${_fmt(pump.recommendedMotorKw)} كيلوواط ≈ ${_fmt(pump.recommendedMotorHp, 1)} حصان'));
+        }
       }
+      _mainPipe = pipe;
+      _subMainPipe = subMainPipe;
+      _networkLossM = networkLoss;
+      _pumpResult = pumpResult;
+    }
+
+    // مخطط الموقع والمناسيب (حدود، إحداثيات، مساحة صافية، كنتور، مياه وطاقة).
+    final sitePlan = _buildSitePlan(
+      boundaryInput: siteBoundaryInput,
+      gridInput: siteGridInput,
+      waterInput: layout?.waterSource ?? waterInput,
+      powerInput: powerInput,
+    );
+    lines
+      ..add(const IrrigationResultLine.section('مخطط الموقع'))
+      ..add(IrrigationResultLine.row('المساحة الصافية',
+          '${_fmt(sitePlan.areaM2)} م² — ${_fmt(sitePlan.areaM2 / 4200)} فدان'))
+      ..add(IrrigationResultLine.row('مصدر المياه',
+          '(${_fmt(sitePlan.water.x)}, ${_fmt(sitePlan.water.y)})'))
+      ..add(IrrigationResultLine.row('نقطة الطاقة',
+          '${_powerType == 'solar' ? 'طاقة شمسية' : 'كهرباء'} — (${_fmt(sitePlan.power.x)}, ${_fmt(sitePlan.power.y)})'));
+    if (sitePlan.slope != null) {
+      lines.add(IrrigationResultLine.row('الميل',
+          'متوسط ${_fmt(sitePlan.slope!.averagePercent)}% — أقصى ${_fmt(sitePlan.slope!.maxPercent)}%'));
     }
 
     final dxf = _buildDxf2d(
@@ -644,6 +843,9 @@ class _IrrigationCalculatorScreenState
       pivot: pivotResult,
       mainPipe: mainPipe,
       pump: pumpResult,
+      layout: layout,
+      gridInput: siteGridInput,
+      powerInput: powerInput,
     );
 
     final bom = _buildBom(
@@ -669,7 +871,115 @@ class _IrrigationCalculatorScreenState
       _bom = bom;
       _dxf = dxf;
       _dxf3d = dxf3d;
+      _dxfSite = sitePlan.dxf;
+      _layout = layout;
     });
+  }
+
+  /// حدود الأرض الافتراضية لو المستخدم م ادخلش إحداثيات.
+  List<SitePoint> _defaultSiteBoundary() {
+    switch (_type) {
+      case IrrigationType.pivot:
+        final radius = _v('radius');
+        return List<SitePoint>.generate(36, (i) {
+          final angle = 2 * math.pi * i / 36;
+          return SitePoint(
+              math.cos(angle) * radius, math.sin(angle) * radius);
+        });
+      case IrrigationType.drip:
+        final plots = _plots;
+        final length = _lateralLengthM;
+        final double width;
+        final double maxLength;
+        if (plots != null) {
+          width = plots.fold<double>(0, (sum, p) => sum + p.widthM);
+          maxLength = plots.fold<double>(0, (max, p) => math.max(max, p.lengthM));
+        } else {
+          width = (_plotsAreaM2 ??
+                  IrrigationCalc.areaToM2(_v('area'), _unit)) /
+              length;
+          maxLength = length;
+        }
+        return <SitePoint>[
+          const SitePoint(0, 0),
+          SitePoint(width, 0),
+          SitePoint(width, maxLength),
+          SitePoint(0, maxLength),
+        ];
+      case IrrigationType.sprinkler:
+      case IrrigationType.surface:
+        final dims = IrrigationDxf.fieldDims(
+            IrrigationCalc.areaToM2(_v('area'), _unit), _v('aspect'));
+        return <SitePoint>[
+          const SitePoint(0, 0),
+          SitePoint(dims.width, 0),
+          SitePoint(dims.width, dims.length),
+          SitePoint(0, dims.length),
+        ];
+    }
+  }
+
+  String _spacingNote() {
+    switch (_type) {
+      case IrrigationType.drip:
+        return 'Plant spacing: ${_fmt(_v('rowSp'))} m rows x ${_fmt(_v('plantSp'))} m plants; emitters/plant: ${_v('emitters').round()}';
+      case IrrigationType.sprinkler:
+        return 'Sprinkler spacing: ${_fmt(_v('sAlong'))} m along x ${_fmt(_v('sAcross'))} m across';
+      case IrrigationType.surface:
+        return 'Furrow spacing: ${_fmt(_v('furrow'))} m';
+      case IrrigationType.pivot:
+        return 'Pivot radius: ${_fmt(_v('radius'))} m';
+    }
+  }
+
+  ({String dxf, double areaM2, SitePoint water, SitePoint power, SiteSlopeStats? slope})
+      _buildSitePlan({
+    required List<SitePoint>? boundaryInput,
+    required SiteElevationGrid? gridInput,
+    required SitePoint? waterInput,
+    required SitePoint? powerInput,
+  }) {
+    final mainLen = _v('mainLen');
+    final boundary = boundaryInput ?? _defaultSiteBoundary();
+    final double areaM2;
+    if (boundaryInput != null) {
+      areaM2 = SitePlanDxf.polygonAreaM2(boundary);
+    } else if (_type == IrrigationType.pivot) {
+      areaM2 = math.pi * _v('radius') * _v('radius');
+    } else {
+      areaM2 = _designAreaM2;
+    }
+    final water = waterInput ?? SitePoint(-mainLen, 0);
+    final power = powerInput ?? SitePoint(-mainLen, math.max(2, mainLen * 0.05));
+    final dxf = SitePlanDxf.build(
+      boundary: boundary,
+      netAreaM2: areaM2,
+      elevationGrid: gridInput,
+      groundZ: _v('groundZ'),
+      waterSource: water,
+      powerPoint: power,
+      powerType: _powerType,
+      spacingNote: _spacingNote(),
+    );
+    SiteSlopeStats? slope;
+    if (gridInput != null) {
+      final minX = boundary.map((p) => p.x).reduce(math.min);
+      final maxX = boundary.map((p) => p.x).reduce(math.max);
+      final minY = boundary.map((p) => p.y).reduce(math.min);
+      final maxY = boundary.map((p) => p.y).reduce(math.max);
+      slope = SitePlanDxf.slopeStats(
+        gridInput,
+        widthM: maxX - minX,
+        heightM: maxY - minY,
+      );
+    }
+    return (
+      dxf: dxf,
+      areaM2: areaM2,
+      water: water,
+      power: power,
+      slope: slope,
+    );
   }
 
   /// يبني مخطط DXF ثنائي الأبعاد بعد اكتمال حساب الماسورة الرئيسية والمضخة.
@@ -680,17 +990,47 @@ class _IrrigationCalculatorScreenState
     required PivotResult? pivot,
     required PipeChoice? mainPipe,
     required PumpResult? pump,
+    SiteIrrigationLayout? layout,
+    SiteElevationGrid? gridInput,
+    SitePoint? powerInput,
   }) {
     if (drip != null) {
+      if (layout != null) {
+        final sectorFlow = drip.totalFlowM3h / layout.blockCount;
+        final subMain = _subMainPipe ??
+            IrrigationCalc.pickDiameter(
+              flowM3h: sectorFlow,
+              lengthM: layout.maxSubMainLengthM > 0
+                  ? layout.maxSubMainLengthM
+                  : 1,
+            );
+        return SiteLayoutDxf.build(
+          layout: layout,
+          elevationGrid: gridInput,
+          groundZ: _v('groundZ'),
+          powerPoint: powerInput,
+          powerType: _powerType,
+          mainPipeMm: mainPipe?.diameterMm.round(),
+          subMainPipeMm: subMain.diameterMm.round(),
+          lateralPipeMm: _lateralDia,
+          sectorFlowM3h: sectorFlow,
+          pumpKw: pump?.recommendedMotorKw,
+          requiredPumpHeadM: pump?.totalHeadM,
+          totalNetworkLossM:
+              _networkLossM ?? (drip.lateralLossM + (mainPipe?.lossM ?? 0)),
+          rowsInputM: _v('rowSp'),
+        );
+      }
       final area =
           _plotsAreaM2 ?? IrrigationCalc.areaToM2(_v('area'), _unit);
       final length = _lateralLengthM;
       final width = area / length;
       final sectors = _v('sectors').round();
-      final subMain = IrrigationCalc.pickDiameter(
-        flowM3h: drip.sectorFlowM3h,
-        lengthM: width / sectors > 0 ? width / sectors : width,
-      );
+      final subMain = _subMainPipe ??
+          IrrigationCalc.pickDiameter(
+            flowM3h: drip.sectorFlowM3h,
+            lengthM: width / sectors > 0 ? width / sectors : width,
+          );
       return IrrigationDxf.drip(
         widthM: width,
         lengthM: length,
@@ -707,7 +1047,8 @@ class _IrrigationCalculatorScreenState
         sectorFlowM3h: drip.sectorFlowM3h,
         pumpKw: pump?.recommendedMotorKw,
         requiredPumpHeadM: pump?.totalHeadM,
-        totalNetworkLossM: drip.lateralLossM + (mainPipe?.lossM ?? 0),
+        totalNetworkLossM:
+            _networkLossM ?? (drip.lateralLossM + (mainPipe?.lossM ?? 0)),
       );
     }
     if (sprinkler != null) {
@@ -826,24 +1167,14 @@ class _IrrigationCalculatorScreenState
     final mainLengthM = _v('mainLen');
     final fieldZ = _v('groundZ');
     final pumpZ = _v('pumpZ');
-    final mainPipe = designFlow == null
-        ? null
-        : IrrigationCalc.pickDiameter(
-            flowM3h: designFlow,
-            lengthM: mainLengthM,
-          );
-    final pump = designFlow == null || !_needsPump
-        ? null
-        : IrrigationCalc.pump(
-            flowM3h: designFlow,
-            staticLiftM: _v('lift'),
-            operatingHeadM: _v('head'),
-            frictionLossM: mainPipe?.lossM ?? 0,
-            minorLossPct: _v('minor'),
-            equipmentLossM: _v('equip'),
-            pumpEfficiency: _v('pumpEff') / 100,
-            motorEfficiency: _v('motorEff') / 100,
-          );
+    final mainPipe = _mainPipe ??
+        (designFlow == null
+            ? null
+            : IrrigationCalc.pickDiameter(
+                flowM3h: designFlow,
+                lengthM: mainLengthM,
+              ));
+    final pump = _pumpResult;
 
     switch (_type) {
       case IrrigationType.drip:
@@ -852,10 +1183,11 @@ class _IrrigationCalculatorScreenState
         final length = _lateralLengthM;
         final width = area / length;
         final sectors = _v('sectors').round();
-        final subMain = IrrigationCalc.pickDiameter(
-          flowM3h: designFlow ?? 0,
-          lengthM: width / sectors > 0 ? width / sectors : width,
-        );
+        final subMain = _subMainPipe ??
+            IrrigationCalc.pickDiameter(
+              flowM3h: designFlow ?? 0,
+              lengthM: width / sectors > 0 ? width / sectors : width,
+            );
         return IrrigationDxf3d.drip(
           widthM: width,
           lengthM: length,
@@ -874,7 +1206,8 @@ class _IrrigationCalculatorScreenState
           sectorFlowM3h: designFlow ?? 0,
           pumpKw: pump?.recommendedMotorKw ?? 0,
           requiredPumpHeadM: pump?.totalHeadM,
-          totalNetworkLossM: pump == null ? null : (mainPipe?.lossM ?? 0),
+          totalNetworkLossM:
+              pump == null ? null : (_networkLossM ?? (mainPipe?.lossM ?? 0)),
         );
       case IrrigationType.sprinkler:
         final area = IrrigationCalc.areaToM2(_v('area'), _unit);
@@ -995,6 +1328,125 @@ class _IrrigationCalculatorScreenState
     } catch (_) {
       if (!mounted) return;
       _snack('تعذر إنشاء ملف DXF ثلاثي الأبعاد');
+    }
+  }
+
+  /// يصدّر مخطط الموقع (حدود وإحداثيات ومساحة صافية ومناسيب وكنتور ومصدر
+  /// مياه ونقطة طاقة). الملف DXF R12 ASCII يفتح في AutoCAD ويُحفظ بصيغة DWG.
+  Future<void> _exportSiteDxf() async {
+    final dxf = _dxfSite;
+    if (dxf == null) return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/irrigation_site_plan.dxf');
+      await file.writeAsString(dxf);
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(file.path)],
+        subject: 'مخطط الموقع والمناسيب (DXF) - تطبيق نباتي',
+      ));
+    } catch (_) {
+      if (!mounted) return;
+      _snack('تعذر إنشاء ملف مخطط الموقع');
+    }
+  }
+
+  /// يستورد ملف الرفع المساحي DXF: حدود الأرض والكنتور/المناسيب ومصدر المياه
+  /// ونقطة الطاقة، ويملأ حقول بيانات الموقع والمساحة.
+  Future<void> _importSurveyDxf() async {
+    try {
+      const group = XTypeGroup(label: 'DXF', extensions: <String>['dxf']);
+      final file = await openFile(acceptedTypeGroups: <XTypeGroup>[group]);
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      String content;
+      try {
+        content = utf8.decode(bytes);
+      } on FormatException {
+        content = latin1.decode(bytes, allowInvalid: true);
+      }
+      final result = SurveyDxfImport.parse(content);
+      final boundary = result.boundary;
+      if (boundary == null) {
+        _snack(result.issues.isNotEmpty
+            ? result.issues.first
+            : 'مفيش حدود أرض مغلقة في الملف');
+        return;
+      }
+      final boundaryText = boundary
+          .map((p) => '${DxfBuilder.fmt(p.x, 3)},${DxfBuilder.fmt(p.y, 3)}')
+          .join('; ');
+      final grid = result.elevationGrid;
+      final levelsText = grid == null
+          ? ''
+          : grid.rows
+              .map((row) => row.map((z) => DxfBuilder.fmt(z, 2)).join(','))
+              .join('; ');
+      var summary =
+          'ملف الرفع: حدود ${boundary.length} نقطة — ${_fmt(result.areaM2)} م² '
+          '(${_fmt(result.areaM2 / IrrigationCalc.feddanM2)} فدان)';
+      if (grid != null) {
+        summary += ' — شبكة مناسيب ${grid.colCount}×${grid.rowCount}';
+        if (result.minElevationM != null && result.maxElevationM != null) {
+          summary += ' من ${DxfBuilder.fmt(result.minElevationM!)} '
+              'إلى ${DxfBuilder.fmt(result.maxElevationM!)} م';
+        }
+      }
+      if (result.waterSource != null) summary += ' — مصدر مياه محدد';
+      if (result.powerSource != null) summary += ' — نقطة طاقة محددة';
+      if (result.issues.isNotEmpty) summary += ' — ${result.issues.first}';
+      setState(() {
+        _ctrl('siteBoundary').text = boundaryText;
+        _ctrl('levels').text = levelsText;
+        if (result.waterSource != null) {
+          _ctrl('waterXY').text =
+              '${DxfBuilder.fmt(result.waterSource!.x, 3)},${DxfBuilder.fmt(result.waterSource!.y, 3)}';
+        }
+        if (result.powerSource != null) {
+          _ctrl('powerXY').text =
+              '${DxfBuilder.fmt(result.powerSource!.x, 3)},${DxfBuilder.fmt(result.powerSource!.y, 3)}';
+        }
+        _unit = AreaUnit.squareMeter;
+        _ctrl('area').text = _numText(result.areaM2);
+        _surveyNote = summary;
+        _results = const [];
+        _bom = null;
+        _dxf = null;
+        _dxf3d = null;
+        _dxfSite = null;
+        _layout = null;
+        _mainPipe = null;
+        _subMainPipe = null;
+        _networkLossM = null;
+        _pumpResult = null;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(summary),
+          backgroundColor: Colors.green.shade700,
+        ));
+      }
+    } on FormatException catch (e) {
+      _snack(e.message);
+    } catch (_) {
+      _snack('تعذر قراءة ملف الرفع المساحي');
+    }
+  }
+
+  /// يصدّر إحداثيات كل النباتات (رقم، X، Y، القطاع، الخط) بصيغة CSV.
+  Future<void> _exportPlantsCsv() async {
+    final layout = _layout;
+    if (layout == null) return;
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/plant_coordinates.csv');
+      await file.writeAsString(layout.toCsv());
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(file.path)],
+        subject: 'إحداثيات النباتات (CSV) - تطبيق نباتي',
+      ));
+    } catch (_) {
+      if (!mounted) return;
+      _snack('تعذر تصدير إحداثيات النباتات');
     }
   }
 
@@ -1232,6 +1684,60 @@ class _IrrigationCalculatorScreenState
               _gap(),
               _field('hours', suffix: 'ساعة'),
             ],
+            _title('بيانات الموقع (من ملف الرفع المساحي أو يدويًا)'),
+            OutlinedButton.icon(
+              onPressed: _importSurveyDxf,
+              icon: const Icon(Icons.upload_file),
+              label: const Text('استيراد ملف الرفع المساحي (DXF)'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                foregroundColor: _blue,
+              ),
+            ),
+            if (_surveyNote != null) _hint(_surveyNote!),
+            _hint(
+                'ارفع ملف DXF من المساح (حدود الأرض والكنتور/المناسيب، ومصدر المياه والطاقة لو موجودين). الحاسبة تملأ الحدود والمناسيب والمساحة، وبتصمّم الخط الرئيسي والسبماين والخراطيم وإحداثيات كل نبات للتنقيط، بعد ما تدخل مسافات النباتات تحت.'),
+            TextField(
+              controller: _ctrl('siteBoundary'),
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.next,
+              decoration: _dec('إحداثيات حدود الأرض (x,y) بالأمتار'),
+            ),
+            _hint('اختياري. اكتب نقاط الحدود بالشكل: 0,0; 120,0; 120,80; 0,80. لو فاضي بيترسم مستطيل من أبعاد التصميم.'),
+            _gap(),
+            TextField(
+              controller: _ctrl('levels'),
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.next,
+              decoration: _dec('شبكة المناسيب (صفوف من الأرقام)'),
+            ),
+            _hint('اختياري. مثال: 12,11.5,11; 11,10.5,10. لو فاضي بيتفترض سطح مستوٍ عند منسوب سطح الحقل.'),
+            _gap(),
+            _two(
+              TextField(
+                controller: _ctrl('waterXY'),
+                textDirection: TextDirection.ltr,
+                textInputAction: TextInputAction.next,
+                decoration: _dec('مصدر المياه (x,y)'),
+              ),
+              TextField(
+                controller: _ctrl('powerXY'),
+                textDirection: TextDirection.ltr,
+                textInputAction: TextInputAction.next,
+                decoration: _dec('نقطة الكهرباء/الشمس (x,y)'),
+              ),
+            ),
+            _gap(),
+            DropdownButtonFormField<String>(
+              initialValue: _powerType,
+              decoration: _dec('نوع الطاقة'),
+              items: const [
+                DropdownMenuItem(value: 'electricity', child: Text('كهرباء')),
+                DropdownMenuItem(value: 'solar', child: Text('طاقة شمسية')),
+              ],
+              onChanged: (v) => setState(() => _powerType = v ?? 'electricity'),
+            ),
+            _hint('اترك الإحداثيات فاضية عشان تتحط عند المضخة تلقائيًا. الملف DXF R12 ASCII يفتح في AutoCAD ويُحفظ منه DWG. المسافات النباتية تُدخل في حقول نظام الري أدناه.'),
             ..._typeInputs(),
             _title('موقع الشبكة للنموذج ثلاثي الأبعاد'),
             _two(
@@ -1254,6 +1760,7 @@ class _IrrigationCalculatorScreenState
               _two(_field('minor', suffix: '%'), _field('pumpEff', suffix: '%')),
               _gap(),
               _field('motorEff', suffix: '%'),
+              _hint('الارتفاع الاستاتيكي بيتضاف له فرق منسوب (سطح الحقل − المضخة). الفواقد الثانوية نسبة من احتكاك المواسير فقط، وفاقد الفلاتر والتركيبات قيمة مستقلة بدون تكرار. رأس المضخة بيشمل فقد الرئيسية والسبماين والخطوط الفرعية.'),
             ],
             const SizedBox(height: 20),
             ElevatedButton.icon(
@@ -1275,9 +1782,13 @@ class _IrrigationCalculatorScreenState
                 onOpenBom: _openBom,
                 dxfReady: _dxf != null,
                 dxf3dReady: _dxf3d != null,
+                siteDxfReady: _dxfSite != null,
+                plantsCsvReady: _layout != null,
                 exporting: _isExporting,
                 onExportDxf: _exportDxf,
                 onExportDxf3d: _exportDxf3d,
+                onExportSiteDxf: _exportSiteDxf,
+                onExportPlantsCsv: _exportPlantsCsv,
               ),
             const SizedBox(height: 100),
           ],

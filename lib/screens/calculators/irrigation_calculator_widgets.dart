@@ -108,9 +108,13 @@ class IrrigationResultCard extends StatelessWidget {
   final VoidCallback? onOpenBom;
   final bool dxfReady;
   final bool dxf3dReady;
+  final bool siteDxfReady;
+  final bool plantsCsvReady;
   final bool exporting;
   final VoidCallback onExportDxf;
   final VoidCallback onExportDxf3d;
+  final VoidCallback? onExportSiteDxf;
+  final VoidCallback? onExportPlantsCsv;
 
   const IrrigationResultCard({
     super.key,
@@ -119,9 +123,13 @@ class IrrigationResultCard extends StatelessWidget {
     this.onOpenBom,
     required this.dxfReady,
     required this.dxf3dReady,
+    this.siteDxfReady = false,
+    this.plantsCsvReady = false,
     required this.exporting,
     required this.onExportDxf,
     required this.onExportDxf3d,
+    this.onExportSiteDxf,
+    this.onExportPlantsCsv,
   });
 
   @override
@@ -183,11 +191,38 @@ class IrrigationResultCard extends StatelessWidget {
                   ),
                 ),
               ],
+              if (siteDxfReady && onExportSiteDxf != null) ...[
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: onExportSiteDxf,
+                  icon: const Icon(Icons.map_outlined),
+                  label: const Text('تصدير مخطط الموقع والإحداثيات والمناسيب (DXF)'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF6D28D9),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                ),
+              ],
+              if (plantsCsvReady && onExportPlantsCsv != null) ...[
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: onExportPlantsCsv,
+                  icon: const Icon(Icons.table_chart_outlined),
+                  label: const Text('تصدير إحداثيات النباتات (CSV)'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F766E),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               const Text(
                 'ملف 3D تخطيطي بوحدة المتر، مع مضخة وخطوط ومكونات النظام. '
                 'منسوب الحقل والمضخة يؤخذان من الحقول أعلاه، ولا تُنمذج تضاريس '
-                'الحقل أو مسارات الموقع التفصيلية. راجع مهندس ري قبل التنفيذ.',
+                'الحقل أو مسارات الموقع التفصيلية. راجع مهندس ري قبل التنفيذ. '
+                'ملف الموقع بصيغة DXF R12: افتحه في AutoCAD واحفظه بصيغة DWG.',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],

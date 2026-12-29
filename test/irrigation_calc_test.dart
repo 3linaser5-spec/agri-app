@@ -37,6 +37,59 @@ void main() {
       );
       expect(r, isNotNull);
       expect(r!.plants, 8400);
+      // الفاقد بالقطر الداخلي 13.6 مم لفافة 16 مم.
+      expect(r.lateralInternalDiameterMm, 13.6);
+      expect(r.lateralLossM, closeTo(1.034, 0.01));
+      expect(r.endEmitterFlowPct, closeTo(94.7, 0.1));
+    });
+
+    test('commercial diameters use internal diameter', () {
+      expect(IrrigationCalc.internalDiameterMm(16), 13.6);
+      expect(IrrigationCalc.internalDiameterMm(50), 46.4);
+      final pick = IrrigationCalc.pickDiameter(flowM3h: 0.4, lengthM: 50);
+      expect(pick.diameterMm, 16);
+      expect(pick.internalDiameterMm, 13.6);
+      expect(pick.lossM, closeTo(3.303, 0.01));
+    });
+
+    test('sprinkler count uses field dimensions', () {
+      final r = IrrigationCalc.sprinkler(
+        areaM2: 4200,
+        sprinklerM3h: 1.2,
+        spacingAlongM: 12,
+        spacingAcrossM: 12,
+        etcMmDay: 5,
+        efficiency: 0.75,
+        intervalDays: 3,
+        availableHours: 12,
+        sectors: 2,
+        fieldWidthM: 42,
+        fieldLengthM: 100,
+        operatingHeadM: 30,
+      );
+      expect(r, isNotNull);
+      expect(r!.columns, 4);
+      expect(r.rows, 9);
+      expect(r.sprinklers, 36);
+      expect(r.lateralLossM, isNotNull);
+      expect(r.lateralLossM!, greaterThan(0));
+      expect(r.lateralOk, isTrue);
+    });
+
+    test('pump total head includes friction losses and minor losses', () {
+      final p = IrrigationCalc.pump(
+        flowM3h: 10,
+        staticLiftM: 10,
+        operatingHeadM: 10,
+        frictionLossM: 5,
+        minorLossPct: 10,
+        equipmentLossM: 2,
+        pumpEfficiency: 0.7,
+        motorEfficiency: 0.9,
+      );
+      expect(p, isNotNull);
+      expect(p!.totalHeadM, closeTo(27.5, 1e-9));
+      expect(p.shaftKw, greaterThan(p.hydraulicKw));
     });
 
     test('DXF export', () {

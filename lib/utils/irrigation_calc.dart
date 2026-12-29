@@ -13,10 +13,64 @@ class IrrigationCalc {
   static const double feddanM2 = 4200;
   static const double hectareM2 = 10000;
 
-  /// الأقطار التجارية الشائعة (مم) - بتتعامل معاها كقطر داخلي تقريبي.
+  /// الأقطار الخارجية الاسمية التجارية (مم).
   static const List<double> standardDiametersMm = <double>[
     16, 20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 160, 200, 250, 315,
   ];
+
+  /// قطر داخلي تقريبي (مم) مقابل القطر الخارجي الاسمي (مم) لمواسير PVC/PE
+  /// الشائعة (PN10 تقريبًا). الحساب الهيدروليكي لازم يستخدم القطر الداخلي.
+  static final Map<double, double> internalDiametersMm = <double, double>{
+    12: 10.0,
+    16: 13.6,
+    20: 17.0,
+    25: 22.0,
+    32: 28.8,
+    40: 36.4,
+    50: 46.4,
+    63: 59.0,
+    75: 70.4,
+    90: 84.4,
+    100: 90.0,
+    110: 103.6,
+    125: 117.6,
+    150: 135.0,
+    160: 150.6,
+    200: 188.2,
+    250: 235.4,
+    315: 296.6,
+  };
+
+  /// القطر الداخلي التقريبي (مم) من القطر الخارجي الاسمي.
+  /// لو القطر غير موجود في الجدول يستخدم 90% من القطر الاسمي.
+  static double internalDiameterMm(double nominalMm) {
+    if (!_pos(nominalMm)) return 0;
+    return internalDiametersMm[nominalMm] ?? nominalMm * 0.9;
+  }
+
+  /// معامل C لمعادلة هازن-ويليامز حسب مادة الماسورة.
+  static double hazenWilliamsCForMaterial(String material) {
+    final m = material.trim().toLowerCase();
+    if (m.contains('pvc')) return 150;
+    if (m == 'pe' || m.contains('hdpe') || m.contains('ldpe') || m.contains('polyethylene')) {
+      return 140;
+    }
+    if (m.contains('steel') || m.contains('iron') || m.contains('حديد')) return 120;
+    if (m.contains('concrete') || m.contains('خرسان')) return 110;
+    return 140;
+  }
+
+  /// نسبة تصرف آخر نقاط من ضغط التشغيل بعد خصم الفواقد.
+  static double endEmitterFlowPct({
+    required double operatingHeadM,
+    required double lateralLossM,
+    double otherLossM = 0,
+    double elevationRiseM = 0,
+  }) {
+    if (!_pos(operatingHeadM)) return 0;
+    final available = operatingHeadM - lateralLossM - otherLossM - elevationRiseM;
+    return math.sqrt(math.max(0, available) / operatingHeadM) * 100;
+  }
 
   static bool _pos(double v) => v.isFinite && v > 0;
 
@@ -90,7 +144,8 @@ class IrrigationCalc {
     return 1 / (m + 1) + 1 / (2 * n) + math.sqrt(m - 1) / (6 * n * n);
   }
 
-  /// أصغر قطر تجاري يحقق حد السرعة (وحد الفاقد لو اتحدد).
+  /// أصغر قطر تجاري (خارجي اسمي) يحقق حد السرعة (وحد الفاقد لو اتحدد).
+  /// السرعة والفاقد بيتحسبوا بالقطر الداخلي التقريبي.
   static PipeChoice pickDiameter({
     required double flowM3h,
     required double lengthM,
@@ -100,11 +155,18 @@ class IrrigationCalc {
   }) {
     PipeChoice? last;
     for (final d in standardDiametersMm) {
-      final v = velocity(flowM3h, d);
+      final inner = internalDiameterMm(d);
+      final v = velocity(flowM3h, inner);
       final loss = hazenWilliamsLoss(
-          flowM3h: flowM3h, diameterMm: d, lengthM: lengthM, c: c);
+          flowM3h: flowM3h, diameterMm: inner, lengthM: lengthM, c: c);
       final ok = v <= maxVelocityMs && (maxLossM == null || loss <= maxLossM);
-      last = PipeChoice(diameterMm: d, velocityMs: v, lossM: loss, ok: ok);
+      last = PipeChoice(
+        diameterMm: d,
+        internalDiameterMm: inner,
+        velocityMs: v,
+        lossM: loss,
+        ok: ok,
+      );
       if (ok) return last;
     }
     return last!;
@@ -126,6 +188,8 @@ class IrrigationCalc {
     required double lateralLengthM,
     required double lateralDiameterMm,
     required double operatingHeadM,
+    double otherLossM = 0,
+    double elevationRiseM = 0,
   }) {
     if (!_pos(rowSpacingM) ||
         !_pos(plantSpacingM) ||
@@ -134,10 +198,13 @@ class IrrigationCalc {
         !_pos(lateralLengthM) ||
         !_pos(lateralDiameterMm) ||
         !_pos(operatingHeadM) ||
+        otherLossM < 0 ||
+        elevationRiseM < 0 ||
         emittersPerPlant < 1 ||
         sectors < 1) {
       return null;
     }
+    final lateralInnerMm = internalDiameterMm(lateralDiameterMm);
     final need = waterNeed(
       areaM2: areaM2,
       etcMmDay: etcMmDay,
@@ -157,17 +224,20 @@ class IrrigationCalc {
     final lateralFlow = emittersPerLateral * emitterLph / 1000;
     final lateralLoss = hazenWilliamsLoss(
           flowM3h: lateralFlow,
-          diameterMm: lateralDiameterMm,
+          diameterMm: lateralInnerMm,
           lengthM: lateralLengthM,
           c: 150,
         ) *
         christiansenF(emittersPerLateral);
-        
+
     // التباين المسموح 20% من ضغط التشغيل، نصيب الخط الفرعي منه 55%
     final allowedLoss = 0.2 * operatingHeadM * 0.55;
-    final endFlowPct =
-        math.sqrt(math.max(0, operatingHeadM - lateralLoss) / operatingHeadM) *
-            100;
+    final endFlowPct = endEmitterFlowPct(
+      operatingHeadM: operatingHeadM,
+      lateralLossM: lateralLoss,
+      otherLossM: otherLossM,
+      elevationRiseM: elevationRiseM,
+    );
 
     return DripResult(
       need: need,
@@ -185,6 +255,7 @@ class IrrigationCalc {
       lateralOk: lateralLoss <= allowedLoss,
       endEmitterFlowPct: endFlowPct,
       lateralTotalLengthM: areaM2 / rowSpacingM,
+      lateralInternalDiameterMm: lateralInnerMm,
     );
   }
 
@@ -201,12 +272,20 @@ class IrrigationCalc {
     required double availableHours,
     required int sectors,
     double? infiltrationMmH,
+    double? fieldWidthM,
+    double? fieldLengthM,
+    double operatingHeadM = 30,
   }) {
     if (!_pos(sprinklerM3h) ||
         !_pos(spacingAlongM) ||
         !_pos(spacingAcrossM) ||
         !_pos(availableHours) ||
+        !_pos(operatingHeadM) ||
         sectors < 1) {
+      return null;
+    }
+    if ((fieldWidthM != null && !_pos(fieldWidthM)) ||
+        (fieldLengthM != null && !_pos(fieldLengthM))) {
       return null;
     }
     if (infiltrationMmH != null && !_pos(infiltrationMmH)) return null;
@@ -221,8 +300,41 @@ class IrrigationCalc {
     final cell = spacingAlongM * spacingAcrossM;
     final rate = sprinklerM3h * 1000 / cell;
     final runtime = need.grossPerIrrigationMm / rate;
-    final count = (areaM2 / cell).ceil();
+
+    // عدد الرشاشات من أبعاد الحقل: أعمدة على العرض وصفوف على الطول.
+    final bool hasDims = fieldWidthM != null && fieldLengthM != null;
+    final int columns = hasDims ? math.max(1, (fieldWidthM / spacingAcrossM).ceil()) : 0;
+    final int rows = hasDims ? math.max(1, (fieldLengthM / spacingAlongM).ceil()) : 0;
+    final count = hasDims ? columns * rows : (areaM2 / cell).ceil();
     final totalFlow = count * sprinklerM3h;
+
+    double? lateralFlowM3h;
+    double? lateralLossM;
+    double? allowedLateralLossM;
+    double? lateralPipeMm;
+    var lateralOk = true;
+    if (hasDims) {
+      final perLateral = rows;
+      final lateralFlow = perLateral * sprinklerM3h;
+      final lateral = pickDiameter(
+        flowM3h: lateralFlow,
+        lengthM: fieldLengthM,
+        c: 150,
+      );
+      final loss = hazenWilliamsLoss(
+            flowM3h: lateralFlow,
+            diameterMm: lateral.internalDiameterMm,
+            lengthM: fieldLengthM,
+            c: 150,
+          ) *
+          christiansenF(perLateral);
+      final allowed = 0.2 * operatingHeadM * 0.55;
+      lateralFlowM3h = lateralFlow;
+      lateralLossM = loss;
+      allowedLateralLossM = allowed;
+      lateralPipeMm = lateral.diameterMm;
+      lateralOk = loss <= allowed;
+    }
     return SprinklerResult(
       need: need,
       applicationRateMmH: rate,
@@ -233,6 +345,13 @@ class IrrigationCalc {
       totalFlowM3h: totalFlow,
       sectorFlowM3h: totalFlow / sectors,
       infiltrationOk: infiltrationMmH == null || rate <= infiltrationMmH,
+      columns: hasDims ? columns : null,
+      rows: hasDims ? rows : null,
+      lateralFlowM3h: lateralFlowM3h,
+      lateralPipeMm: lateralPipeMm,
+      lateralLossM: lateralLossM,
+      allowedLateralLossM: allowedLateralLossM,
+      lateralOk: lateralOk,
     );
   }
 
@@ -351,12 +470,17 @@ class WaterNeed {
 }
 
 class PipeChoice {
+  /// القطر الخارجي الاسمي (مم).
   final double diameterMm;
+
+  /// القطر الداخلي التقريبي المستخدم في الحساب (مم).
+  final double internalDiameterMm;
   final double velocityMs;
   final double lossM;
   final bool ok;
   const PipeChoice({
     required this.diameterMm,
+    required this.internalDiameterMm,
     required this.velocityMs,
     required this.lossM,
     required this.ok,
@@ -379,6 +503,7 @@ class DripResult {
   final bool lateralOk;
   final double endEmitterFlowPct;
   final double lateralTotalLengthM;
+  final double lateralInternalDiameterMm;
   const DripResult({
     required this.need,
     required this.plants,
@@ -395,6 +520,7 @@ class DripResult {
     required this.lateralOk,
     required this.endEmitterFlowPct,
     required this.lateralTotalLengthM,
+    required this.lateralInternalDiameterMm,
   });
 }
 
@@ -408,6 +534,13 @@ class SprinklerResult {
   final double totalFlowM3h;
   final double sectorFlowM3h;
   final bool infiltrationOk;
+  final int? columns;
+  final int? rows;
+  final double? lateralFlowM3h;
+  final double? lateralPipeMm;
+  final double? lateralLossM;
+  final double? allowedLateralLossM;
+  final bool lateralOk;
   const SprinklerResult({
     required this.need,
     required this.applicationRateMmH,
@@ -418,6 +551,13 @@ class SprinklerResult {
     required this.totalFlowM3h,
     required this.sectorFlowM3h,
     required this.infiltrationOk,
+    this.columns,
+    this.rows,
+    this.lateralFlowM3h,
+    this.lateralPipeMm,
+    this.lateralLossM,
+    this.allowedLateralLossM,
+    this.lateralOk = true,
   });
 }
 
