@@ -12,10 +12,10 @@ class DxfBuilder {
 
   static final RegExp _validLayerName = RegExp(r'^[A-Za-z0-9_$-]{1,31}$');
 
-  /// تنسيق عشري بلا صيغة علمية، مع أربع خانات عشرية كحد أقصى.
-  static String fmt(double value) {
+  /// تنسيق عشري بلا صيغة علمية، مع عدد خانات عشرية اختياري (أربع افتراضيًا).
+  static String fmt(double value, [int digits = 4]) {
     if (!value.isFinite) return '0';
-    var result = value.toStringAsFixed(4);
+    var result = value.toStringAsFixed(digits);
     if (result.contains('.')) {
       result = result.replaceFirst(RegExp(r'0+$'), '');
       result = result.replaceFirst(RegExp(r'\.$'), '');

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import '../models/irrigation_design_models.dart';
+import '../utils/irrigation_calc.dart';
 
 class IrrigationPipeRouteResult {
   final String routeId;
@@ -21,7 +22,7 @@ class IrrigationPipeRouteService {
   IrrigationPipeRouteResult analyze(IrrigationPipeRoute route) {
     final length = _lengthM(route.points);
     final flowM3s = (route.designFlowLpm ?? 0) / 60000;
-    final diameterM = route.diameterMm / 1000;
+    final diameterM = IrrigationCalc.internalDiameterMm(route.diameterMm) / 1000;
     final area = math.pi * diameterM * diameterM / 4;
     final velocity = area == 0 ? 0.0 : flowM3s / area;
     return IrrigationPipeRouteResult(

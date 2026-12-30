@@ -18,7 +18,8 @@ void main() {
 
     expect(result.lengthM, greaterThan(90));
     expect(result.lengthM, lessThan(100));
-    expect(result.velocityMps, closeTo(0.127, 0.01));
+    // القطر الاسمي 100 مم قطره الداخلي التقريبي 90 مم.
+    expect(result.velocityMps, closeTo(0.157, 0.01));
     expect(result.velocityWithinTypicalRange, isFalse);
   });
 }
