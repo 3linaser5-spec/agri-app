@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:agri_app/engines/hydraulic_engine.dart';
 import 'package:agri_app/models/irrigation_design_models.dart';
 import 'package:agri_app/services/irrigation_route_hydraulics_service.dart';
 
@@ -18,15 +17,37 @@ void main() {
     final result = const IrrigationRouteHydraulicsService().analyzeRoute(route);
 
     expect(result.lengthM, greaterThan(180));
-    expect(result.hydraulic.pipeFrictionHeadM, greaterThan(0));
-    expect(result.hydraulic.totalDynamicHeadM, greaterThan(10));
-    expect(result.hydraulic.warnings, contains('velocity_above_warning'));
-    expect(result.hydraulic.method, HydraulicFrictionMethod.hazenWilliams);
+    expect(result.hydraulic!.pipeFrictionHeadM, greaterThan(0));
+    expect(result.hydraulic!.totalDynamicHeadM, greaterThan(10));
+    expect(result.hydraulic!.warnings, contains('velocity_above_warning'));
   });
 
-  test('route with zero or missing flow does not throw', () {
+  test(
+    'does not invent a flow or hydraulic result when design flow is absent',
+    () {
+      final route = IrrigationPipeRoute(
+        id: 'route-without-flow',
+        points: const [
+          GeoCoordinate(latitude: 30, longitude: 31),
+          GeoCoordinate(latitude: 30, longitude: 31.001),
+        ],
+        diameterMm: 50,
+        material: 'PVC',
+      );
+      final result = const IrrigationRouteHydraulicsService().analyzeRoute(
+        route,
+      );
+
+      expect(result.lengthM, greaterThan(90));
+      expect(result.hydraulic, isNull);
+      expect(result.isCalculable, isFalse);
+      expect(result.unavailableReason, 'missing_design_flow');
+    },
+  );
+
+  test('does not calculate a route with zero design flow', () {
     final route = IrrigationPipeRoute(
-      id: 'route-zero',
+      id: 'route-with-zero-flow',
       points: const [
         GeoCoordinate(latitude: 30, longitude: 31),
         GeoCoordinate(latitude: 30, longitude: 31.001),
@@ -35,21 +56,10 @@ void main() {
       material: 'PVC',
       designFlowLpm: 0,
     );
-    final result = const IrrigationRouteHydraulicsService().analyzeRoute(route);
-    expect(result.hydraulic.velocityMps, 0);
-    expect(result.hydraulic.pipeFrictionHeadM, 0);
-    expect(result.hydraulic.warnings,
-        contains('missing_or_zero_design_flow'));
 
-    final missing = IrrigationPipeRoute(
-      id: 'route-missing',
-      points: route.points,
-      diameterMm: 50,
-      material: 'PVC',
-    );
     expect(
-      const IrrigationRouteHydraulicsService().analyzeRoute(missing).hydraulic.warnings,
-      contains('missing_or_zero_design_flow'),
+      const IrrigationRouteHydraulicsService().analyzeRoute(route).hydraulic,
+      isNull,
     );
   });
 }

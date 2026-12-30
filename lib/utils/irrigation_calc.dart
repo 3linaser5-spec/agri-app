@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'irrigation_field_geometry.dart';
+
 /// وحدات المساحة المدعومة في حاسبة الري.
 enum AreaUnit { feddan, hectare, squareMeter }
 
@@ -15,7 +17,21 @@ class IrrigationCalc {
 
   /// الأقطار الخارجية الاسمية التجارية (مم).
   static const List<double> standardDiametersMm = <double>[
-    16, 20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 160, 200, 250, 315,
+    16,
+    20,
+    25,
+    32,
+    40,
+    50,
+    63,
+    75,
+    90,
+    110,
+    125,
+    160,
+    200,
+    250,
+    315,
   ];
 
   /// قطر داخلي تقريبي (مم) مقابل القطر الخارجي الاسمي (مم) لمواسير PVC/PE
@@ -158,7 +174,11 @@ class IrrigationCalc {
       final inner = internalDiameterMm(d);
       final v = velocity(flowM3h, inner);
       final loss = hazenWilliamsLoss(
-          flowM3h: flowM3h, diameterMm: inner, lengthM: lengthM, c: c);
+        flowM3h: flowM3h,
+        diameterMm: inner,
+        lengthM: lengthM,
+        c: c,
+      );
       final ok = v <= maxVelocityMs && (maxLossM == null || loss <= maxLossM);
       last = PipeChoice(
         diameterMm: d,
@@ -185,9 +205,11 @@ class IrrigationCalc {
     required double intervalDays,
     required double availableHours,
     required int sectors,
+    int concurrentSectors = 1,
     required double lateralLengthM,
     required double lateralDiameterMm,
     required double operatingHeadM,
+    DripFieldLayout? fieldLayout,
     double otherLossM = 0,
     double elevationRiseM = 0,
   }) {
@@ -201,31 +223,71 @@ class IrrigationCalc {
         otherLossM < 0 ||
         elevationRiseM < 0 ||
         emittersPerPlant < 1 ||
-        sectors < 1) {
+        sectors < 1 ||
+        concurrentSectors < 1 ||
+        concurrentSectors > sectors) {
       return null;
     }
+    if (fieldLayout != null &&
+        ((fieldLayout.rowSpacingM - rowSpacingM).abs() > 1e-9 ||
+            (fieldLayout.plantSpacingM - plantSpacingM).abs() > 1e-9 ||
+            fieldLayout.laterals.length < sectors)) {
+      return null;
+    }
+    final designAreaM2 = fieldLayout?.areaM2 ?? areaM2;
     final lateralInnerMm = internalDiameterMm(lateralDiameterMm);
     final need = waterNeed(
-      areaM2: areaM2,
+      areaM2: designAreaM2,
       etcMmDay: etcMmDay,
       efficiency: efficiency,
       intervalDays: intervalDays,
     );
     if (need == null) return null;
 
-    final plants = areaM2 / (rowSpacingM * plantSpacingM);
+    final plants =
+        fieldLayout?.totalPlants.toDouble() ??
+        designAreaM2 / (rowSpacingM * plantSpacingM);
     final totalEmitters = plants * emittersPerPlant;
     final litersPerPlant =
         need.grossPerIrrigationMm * rowSpacingM * plantSpacingM;
     final runtime = litersPerPlant / (emittersPerPlant * emitterLph);
-    final totalFlow = totalEmitters * emitterLph / 1000;
+    final batchCount = (sectors / concurrentSectors).ceil();
+    final totalRuntime = batchCount * runtime;
+    final sectorPlants = fieldLayout == null
+        ? List<double>.filled(sectors, plants / sectors)
+        : _balancedSectorPlantCounts(fieldLayout, sectors);
+    final sectorFlows = sectorPlants
+        .map((count) => count * emittersPerPlant * emitterLph / 1000)
+        .toList(growable: false);
+    final totalFlow = sectorFlows.fold<double>(0, (sum, flow) => sum + flow);
+    final averageSectorFlow = totalFlow / sectors;
+    final maxSectorFlow = sectorFlows.reduce(math.max);
+    var designFlow = 0.0;
+    for (
+      var batchStart = 0;
+      batchStart < sectors;
+      batchStart += concurrentSectors
+    ) {
+      final batchEnd = math.min(sectors, batchStart + concurrentSectors);
+      final batchFlow = sectorFlows
+          .sublist(batchStart, batchEnd)
+          .fold<double>(0, (sum, flow) => sum + flow);
+      designFlow = math.max(designFlow, batchFlow);
+    }
 
-    final emittersPerLateral = math.max(1, (lateralLengthM / plantSpacingM * emittersPerPlant).round());
+    final hydraulicLengthM = fieldLayout?.maxLateralLengthM ?? lateralLengthM;
+    final emittersPerLateral = fieldLayout == null
+        ? math.max(
+            1,
+            (hydraulicLengthM / plantSpacingM * emittersPerPlant).round(),
+          )
+        : fieldLayout.maxPlantCountPerLateral * emittersPerPlant;
     final lateralFlow = emittersPerLateral * emitterLph / 1000;
-    final lateralLoss = hazenWilliamsLoss(
+    final lateralLoss =
+        hazenWilliamsLoss(
           flowM3h: lateralFlow,
           diameterMm: lateralInnerMm,
-          lengthM: lateralLengthM,
+          lengthM: hydraulicLengthM,
           c: 150,
         ) *
         christiansenF(emittersPerLateral);
@@ -245,18 +307,60 @@ class IrrigationCalc {
       totalEmitters: totalEmitters,
       litersPerPlantPerIrrigation: litersPerPlant,
       runtimeHoursPerSector: runtime,
-      maxSectors: (availableHours / runtime).floor(),
-      sectorsOk: sectors * runtime <= availableHours + 1e-9,
+      concurrentSectors: concurrentSectors,
+      runtimeHoursPerBatch: runtime,
+      totalRuntimeHours: totalRuntime,
+      maxSectors: (availableHours / runtime).floor() * concurrentSectors,
+      sectorsOk: totalRuntime <= availableHours + 1e-9,
       totalFlowM3h: totalFlow,
-      sectorFlowM3h: totalFlow / sectors,
+      sectorFlowM3h: averageSectorFlow,
+      sectorFlowsM3h: List<double>.unmodifiable(sectorFlows),
+      maxSectorFlowM3h: maxSectorFlow,
+      designFlowM3h: designFlow,
       lateralFlowM3h: lateralFlow,
       lateralLossM: lateralLoss,
       allowedLateralLossM: allowedLoss,
       lateralOk: lateralLoss <= allowedLoss,
       endEmitterFlowPct: endFlowPct,
-      lateralTotalLengthM: areaM2 / rowSpacingM,
+      lateralTotalLengthM:
+          fieldLayout?.totalLateralLengthM ?? designAreaM2 / rowSpacingM,
       lateralInternalDiameterMm: lateralInnerMm,
     );
+  }
+
+  static List<double> _balancedSectorPlantCounts(
+    DripFieldLayout layout,
+    int sectors,
+  ) {
+    final plantsPerLateral = layout.laterals
+        .map((lateral) => lateral.plantsCount(layout.plantSpacingM))
+        .toList(growable: false);
+    final totalPlants = plantsPerLateral.fold<int>(
+      0,
+      (sum, count) => sum + count,
+    );
+    final result = List<double>.filled(sectors, 0);
+    var lateralIndex = 0;
+    var assignedPlants = 0;
+    for (var sector = 0; sector < sectors; sector++) {
+      final remainingSectors = sectors - sector;
+      final targetPlants = (totalPlants * (sector + 1) / sectors).round();
+      while (lateralIndex < plantsPerLateral.length) {
+        final remainingLaterals = plantsPerLateral.length - lateralIndex;
+        if (remainingLaterals < remainingSectors) break;
+        result[sector] += plantsPerLateral[lateralIndex];
+        assignedPlants += plantsPerLateral[lateralIndex];
+        lateralIndex++;
+        if (assignedPlants >= targetPlants &&
+            plantsPerLateral.length - lateralIndex >= remainingSectors - 1) {
+          break;
+        }
+      }
+    }
+    while (lateralIndex < plantsPerLateral.length) {
+      result[sectors - 1] += plantsPerLateral[lateralIndex++];
+    }
+    return result;
   }
 
   // ───────────────────── الري بالرش ─────────────────────
@@ -438,7 +542,8 @@ class IrrigationCalc {
         equipmentLossM < 0) {
       return null;
     }
-    final head = staticLiftM +
+    final head =
+        staticLiftM +
         operatingHeadM +
         frictionLossM * (1 + minorLossPct / 100) +
         equipmentLossM;
@@ -493,10 +598,16 @@ class DripResult {
   final double totalEmitters;
   final double litersPerPlantPerIrrigation;
   final double runtimeHoursPerSector;
+  final int concurrentSectors;
+  final double runtimeHoursPerBatch;
+  final double totalRuntimeHours;
   final int maxSectors;
   final bool sectorsOk;
   final double totalFlowM3h;
   final double sectorFlowM3h;
+  final List<double> sectorFlowsM3h;
+  final double maxSectorFlowM3h;
+  final double designFlowM3h;
   final double lateralFlowM3h;
   final double lateralLossM;
   final double allowedLateralLossM;
@@ -510,10 +621,16 @@ class DripResult {
     required this.totalEmitters,
     required this.litersPerPlantPerIrrigation,
     required this.runtimeHoursPerSector,
+    required this.concurrentSectors,
+    required this.runtimeHoursPerBatch,
+    required this.totalRuntimeHours,
     required this.maxSectors,
     required this.sectorsOk,
     required this.totalFlowM3h,
     required this.sectorFlowM3h,
+    required this.sectorFlowsM3h,
+    required this.maxSectorFlowM3h,
+    required this.designFlowM3h,
     required this.lateralFlowM3h,
     required this.lateralLossM,
     required this.allowedLateralLossM,

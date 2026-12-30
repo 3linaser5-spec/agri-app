@@ -22,6 +22,18 @@ void main() {
         ],
       ),
       zones: [zone],
+      pipeRoutes: [
+        IrrigationPipeRoute(
+          id: 'route-without-flow',
+          points: const [
+            GeoCoordinate(latitude: 30, longitude: 31),
+            GeoCoordinate(latitude: 30, longitude: 31.001),
+          ],
+          diameterMm: 50,
+          material: 'PVC',
+          zoneId: zone.id,
+        ),
+      ],
       pump: Pump(
         id: 'pump-1',
         type: 'centrifugal',
@@ -41,5 +53,9 @@ void main() {
 
     expect(report.single.pumpAdequate, isFalse);
     expect(report.single.recommendations, isNotEmpty);
+    expect(
+      report.single.recommendations.join(' '),
+      contains('تصرفًا تصميميًا موجبًا'),
+    );
   });
 }

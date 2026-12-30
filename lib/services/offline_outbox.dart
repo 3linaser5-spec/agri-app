@@ -22,13 +22,13 @@ class OfflineOperation {
   });
 
   Map<String, dynamic> toMap() => {
-        'user_id': userId,
-        'collection': collection,
-        'doc_id': docId,
-        'type': type.name,
-        'data': data,
-        'created_at': createdAt.toIso8601String(),
-      };
+    'user_id': userId,
+    'collection': collection,
+    'doc_id': docId,
+    'type': type.name,
+    'data': data,
+    'created_at': createdAt.toIso8601String(),
+  };
 
   static OfflineOperation? fromMap(Object? raw) {
     if (raw is! Map) return null;
@@ -46,7 +46,8 @@ class OfflineOperation {
       docId: docId,
       type: type,
       data: data is Map ? Map<String, dynamic>.from(data) : null,
-      createdAt: DateTime.tryParse(raw['created_at']?.toString() ?? '') ??
+      createdAt:
+          DateTime.tryParse(raw['created_at']?.toString() ?? '') ??
           DateTime.now(),
     );
   }
@@ -57,7 +58,7 @@ class OfflineOutbox {
   final List<OfflineOperation> operations;
 
   OfflineOutbox([Iterable<OfflineOperation> initial = const []])
-      : operations = List.of(initial);
+    : operations = List.of(initial);
 
   int get length => operations.length;
 
@@ -66,7 +67,7 @@ class OfflineOutbox {
   /// إضافة عملية مع الحفاظ على ترتيب الحذف والكتابة لكل مستند. يحاكي set
   /// استبدال المستند، بينما يدمج update حقوله كما يفعل Firestore.
   void add(OfflineOperation operation) {
-    final matches = (OfflineOperation item) =>
+    bool matches(OfflineOperation item) =>
         item.userId == operation.userId &&
         item.collection == operation.collection &&
         item.docId == operation.docId;
@@ -81,7 +82,11 @@ class OfflineOutbox {
         (item) => matches(item) && item.type == OfflineOperationType.delete,
       );
       if (lastDeleteIndex >= 0) {
-        for (var index = operations.length - 1; index > lastDeleteIndex; index--) {
+        for (
+          var index = operations.length - 1;
+          index > lastDeleteIndex;
+          index--
+        ) {
           if (matches(operations[index])) operations.removeAt(index);
         }
       } else {
@@ -115,8 +120,8 @@ class OfflineOutbox {
   void clear() => operations.clear();
 
   String encode() => jsonEncode(
-        operations.map((item) => item.toMap()).toList(growable: false),
-      );
+    operations.map((item) => item.toMap()).toList(growable: false),
+  );
 
   static OfflineOutbox decode(String? raw) {
     if (raw == null || raw.trim().isEmpty) return OfflineOutbox();
