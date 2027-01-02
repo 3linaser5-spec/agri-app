@@ -196,7 +196,7 @@ class IrrigationResultCard extends StatelessWidget {
                 ElevatedButton.icon(
                   onPressed: onExportSiteDxf,
                   icon: const Icon(Icons.map_outlined),
-                  label: const Text('تصدير مخطط الموقع والإحداثيات والمناسيب (DXF)'),
+                  label: const Text('تصدير مخطط الموقع والإحداثيات والمناسيب (DWG)'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF6D28D9),
                     foregroundColor: Colors.white,
@@ -222,7 +222,7 @@ class IrrigationResultCard extends StatelessWidget {
                 'ملف 3D تخطيطي بوحدة المتر، مع مضخة وخطوط ومكونات النظام. '
                 'منسوب الحقل والمضخة يؤخذان من الحقول أعلاه، ولا تُنمذج تضاريس '
                 'الحقل أو مسارات الموقع التفصيلية. راجع مهندس ري قبل التنفيذ. '
-                'ملف الموقع بصيغة DXF R12: افتحه في AutoCAD واحفظه بصيغة DWG.',
+                'ملف الموقع بصيغة DWG.',
                 style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],

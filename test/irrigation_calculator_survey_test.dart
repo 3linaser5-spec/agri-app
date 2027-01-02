@@ -26,7 +26,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // زر استيراد ملف الرفع المساحي موجود.
-    expect(find.text('استيراد ملف الرفع المساحي (DXF)'), findsOneWidget);
+    expect(find.text('استيراد ملف الرفع المساحي (DXF/DWG)'), findsOneWidget);
 
     // نفس الحقول اللي ملف الرفع بيملأها.
     await _fill(tester, 'إحداثيات حدود الأرض (x,y) بالأمتار',

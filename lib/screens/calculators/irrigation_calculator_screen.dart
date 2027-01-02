@@ -2027,17 +2027,17 @@ class _IrrigationCalculatorScreenState
   }
 
   /// يصدّر مخطط الموقع (حدود وإحداثيات ومساحة صافية ومناسيب وكنتور ومصدر
-  /// مياه ونقطة طاقة). الملف DXF R12 ASCII يفتح في AutoCAD ويُحفظ بصيغة DWG.
+  /// مياه ونقطة طاقة). الملف يُحفظ بصيغة DWG.
   Future<void> _exportSiteDxf() async {
     final dxf = _dxfSite;
     if (dxf == null) return;
     try {
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/irrigation_site_plan.dxf');
+      final file = File('${dir.path}/irrigation_site_plan.dwg');
       await file.writeAsString(dxf);
       await SharePlus.instance.share(ShareParams(
         files: [XFile(file.path)],
-        subject: 'مخطط الموقع والمناسيب (DXF) - تطبيق نباتي',
+        subject: 'مخطط الموقع والمناسيب (DWG) - تطبيق نباتي',
       ));
     } catch (_) {
       if (!mounted) return;
@@ -2045,11 +2045,11 @@ class _IrrigationCalculatorScreenState
     }
   }
 
-  /// يستورد ملف الرفع المساحي DXF: حدود الأرض والكنتور/المناسيب ومصدر المياه
+  /// يستورد ملف الرفع المساحي (DXF/DWG): حدود الأرض والكنتور/المناسيب ومصدر المياه
   /// ونقطة الطاقة، ويملأ حقول بيانات الموقع والمساحة.
   Future<void> _importSurveyDxf() async {
     try {
-      const group = XTypeGroup(label: 'DXF', extensions: <String>['dxf']);
+      const group = XTypeGroup(label: 'DXF', extensions: <String>['dxf', 'dwg']);
       final file = await openFile(acceptedTypeGroups: <XTypeGroup>[group]);
       if (file == null) return;
       final bytes = await file.readAsBytes();
@@ -2424,7 +2424,7 @@ class _IrrigationCalculatorScreenState
             OutlinedButton.icon(
               onPressed: _importSurveyDxf,
               icon: const Icon(Icons.upload_file),
-              label: const Text('استيراد ملف الرفع المساحي (DXF)'),
+              label: const Text('استيراد ملف الرفع المساحي (DXF/DWG)'),
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
                 foregroundColor: _blue,
@@ -2473,7 +2473,7 @@ class _IrrigationCalculatorScreenState
               ],
               onChanged: (v) => setState(() => _powerType = v ?? 'electricity'),
             ),
-            _hint('اترك الإحداثيات فاضية عشان تتحط عند المضخة تلقائيًا. الملف DXF R12 ASCII يفتح في AutoCAD ويُحفظ منه DWG. المسافات النباتية تُدخل في حقول نظام الري أدناه.'),
+            _hint('اترك الإحداثيات فاضية عشان تتحط عند المضخة تلقائيًا. الملف يُحفظ بصيغة DWG. المسافات النباتية تُدخل في حقول نظام الري أدناه.'),
             ..._typeInputs(),
             _title('موقع الشبكة للنموذج ثلاثي الأبعاد'),
             _two(
