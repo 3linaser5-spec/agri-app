@@ -1394,8 +1394,8 @@ class _IrrigationCalculatorScreenState
                 ? (sprinklerResult != null ? sprinklerResult.runtimeHoursPerSector * _v('sectors') : _v('hours'))
                 : _type == IrrigationType.surface
                     ? (surfaceResult?.irrigationHours ?? _v('hours'))
-                    : (pivotResult?.need.perIrrigationVolumeM3 != null && designFlow > 0
-                        ? pivotResult!.need.perIrrigationVolumeM3 / designFlow
+                    : (pivotResult?.need.perIrrigationVolumeM3 != null && (designFlow ?? 0) > 0
+                        ? pivotResult!.need.perIrrigationVolumeM3 / designFlow!
                         : _v('rotation'));
         final kwhPerIrrigation = pump.motorInputKw * hoursPerDay;
         final price = NumberUtils.tryParseDouble(_ctrl('energyPrice').text);
