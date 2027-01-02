@@ -369,7 +369,9 @@ class _IrrigationCalculatorScreenState
       final file = File('${dir.path}/irrigation_design.json');
       await file.writeAsString(jsonStr, flush: true);
       if (!mounted) return;
-      await Share.shareXFiles([XFile(file.path)], text: 'تصميم الري');
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(file.path)], subject: 'تصميم الري'),
+      );
     } catch (e) {
       if (!mounted) return;
       _snack('فشل الحفظ: $e');
@@ -1338,7 +1340,7 @@ class _IrrigationCalculatorScreenState
             '${_fmt(elevationDelta)} م ${elevationDelta > 0 ? '(مضاف للارتفاع الاستاتيكي)' : '(بيقلل الارتفاع الاستاتيكي)'}'));
       }
 
-      final equipmentLossM = math.max(0, _v('equip')) + math.max(0, _v('fittingLoss'));
+      final equipmentLossM = math.max(0.0, _v('equip')) + math.max(0.0, _v('fittingLoss'));
       final pump = _needsPump ? IrrigationCalc.pump(
         flowM3h: designFlow,
         staticLiftM: effectiveLift,
@@ -1394,8 +1396,8 @@ class _IrrigationCalculatorScreenState
                 ? (sprinklerResult != null ? sprinklerResult.runtimeHoursPerSector * _v('sectors') : _v('hours'))
                 : _type == IrrigationType.surface
                     ? (surfaceResult?.irrigationHours ?? _v('hours'))
-                    : (pivotResult?.need.perIrrigationVolumeM3 != null && (designFlow ?? 0) > 0
-                        ? pivotResult!.need.perIrrigationVolumeM3 / designFlow!
+                    : (pivotResult?.need.perIrrigationVolumeM3 != null && designFlow > 0
+                        ? pivotResult!.need.perIrrigationVolumeM3 / designFlow
                         : _v('rotation'));
         final kwhPerIrrigation = pump.motorInputKw * hoursPerDay;
         final price = NumberUtils.tryParseDouble(_ctrl('energyPrice').text);
