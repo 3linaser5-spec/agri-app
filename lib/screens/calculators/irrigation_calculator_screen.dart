@@ -80,6 +80,9 @@ class _IrrigationCalculatorScreenState
     'minor': '10',
     'pumpEff': '65',
     'motorEff': '90',
+    'pipeMaterial': 'PVC',
+    'fittingLoss': '0',
+    'energyPrice': '',
     'siteBoundary': '',
     'levels': '',
     'waterXY': '',
@@ -119,6 +122,8 @@ class _IrrigationCalculatorScreenState
     'minor': 'نسبة الفواقد الثانوية',
     'pumpEff': 'كفاءة المضخة',
     'motorEff': 'كفاءة المحرك',
+    'fittingLoss': 'فواقد التركيبات والفلاتر',
+    'energyPrice': 'سعر الكهرباء (لكل كيلوواط-ساعة)',
   };
 
   /// مساحات سريعة تُعرض كأزرار لتفادي كتابة الأرقام الكبيرة يدويًا.
@@ -348,6 +353,63 @@ class _IrrigationCalculatorScreenState
       subMainLengthM: subMainLengthM,
       subMainTotalLengthM: subMainTotalLengthM,
     );
+  }
+
+  Future<void> _saveProject() async {
+    try {
+      final data = <String, dynamic>{
+        'type': _type.index,
+        'unit': _unit.index,
+        'powerType': _powerType,
+        'pipeMaterial': _ctrl('pipeMaterial').text,
+        'fields': {for (final e in _c.entries) e.key: e.value.text},
+      };
+      final jsonStr = const JsonEncoder.withIndent('  ').convert(data);
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/irrigation_design.json');
+      await file.writeAsString(jsonStr, flush: true);
+      if (!mounted) return;
+      await Share.shareXFiles([XFile(file.path)], text: 'تصميم الري');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('فشل الحفظ: $e');
+    }
+  }
+
+  Future<void> _loadProject() async {
+    try {
+      final file = await openFile(
+        acceptedTypeGroups: <XTypeGroup>[
+          const XTypeGroup(label: 'JSON', extensions: <String>['json']),
+        ],
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      setState(() {
+        _type = IrrigationType.values[(data['type'] as int?) ?? 0];
+        _unit = AreaUnit.values[(data['unit'] as int?) ?? 0];
+        _powerType = (data['powerType'] as String?) ?? 'electricity';
+        _ctrl('pipeMaterial').text = (data['pipeMaterial'] as String?) ?? 'PVC';
+        final fields = (data['fields'] as Map<String, dynamic>?) ?? {};
+        for (final e in fields.entries) {
+          _ctrl(e.key).text = e.value?.toString() ?? '';
+        }
+        _results = const [];
+        _bom = null;
+        _dxf = null;
+        _dxf3d = null;
+        _dxfSite = null;
+        _layout = null;
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم فتح التصميم')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _snack('فشل الفتح: $e');
+    }
   }
 
   @override
@@ -729,6 +791,10 @@ class _IrrigationCalculatorScreenState
             lateralDiameterMm: _lateralDia,
             operatingHeadM: _v('head'),
             fieldLayout: fieldLayout,
+            elevationRiseM: siteGridInput == null
+                ? 0
+                : (siteGridInput.maxZ - siteGridInput.minZ),
+            lateralC: IrrigationCalc.hazenWilliamsCForMaterial(_ctrl('pipeMaterial').text),
           );
           if (r == null) {
             invalid = 'تأكد إن كل القيم أكبر من صفر والكفاءة بين 1 و100%';
@@ -837,6 +903,7 @@ class _IrrigationCalculatorScreenState
               ..add(IrrigationResultLine.row('تباعد الخطوط الفعلي', '${_fmt(layout.rowSpacingM)} م'))
               ..add(IrrigationResultLine.row('اتجاه الخراطيم', '${_fmt(layout.rotationDegrees, 1)}°'));
           }
+          final elevRise = siteGridInput == null ? 0.0 : (siteGridInput.maxZ - siteGridInput.minZ);
           lines
             ..add(const IrrigationResultLine.section('الخطوط الفرعية'))
             ..add(IrrigationResultLine.row('القطر الداخلي للخط',
@@ -846,13 +913,24 @@ class _IrrigationCalculatorScreenState
                 'تصرف الخط',
                 '${_fmt(r.lateralFlowM3h, 3)} م³/ساعة',
               ),
-            )
-            ..add(
-              IrrigationResultLine.row(
-                'تصرف آخر نقاط',
-                '${_fmt(r.endEmitterFlowPct, 1)}%',
-              ),
             );
+          if (elevRise > 0) {
+            lines.add(IrrigationResultLine.row(
+              'فرق منسوب الأرض داخل الحقل (من الكنتور)',
+              '${_fmt(elevRise)} م (داخل في حساب تصرف آخر نقطة)',
+            ));
+          }
+          lines.add(
+            r.endEmitterFlowPct >= 90
+                ? IrrigationResultLine.ok(
+                    'تصرف آخر نقاط',
+                    '${_fmt(r.endEmitterFlowPct, 1)}% (مقبول)',
+                  )
+                : IrrigationResultLine.warn(
+                    'تصرف آخر نقاط',
+                    '${_fmt(r.endEmitterFlowPct, 1)}% — أقل من 90%، قلّل طول الخط أو كبّر القطر أو قلّل فرق المنسوب',
+                  ),
+          );
           if (r.lateralOk) {
             lines.add(
               IrrigationResultLine.ok(
@@ -883,18 +961,49 @@ class _IrrigationCalculatorScreenState
             )
             ..add(
               IrrigationResultLine.row(
+                'عدد الدفعات (batches)',
+                '${(r.sectorFlowsM3h.length / r.concurrentSectors).ceil()} دفعة × ${r.concurrentSectors} قطاع متزامن',
+              ),
+            )
+            ..add(
+              IrrigationResultLine.row(
                 'تصرف التصميم للرئيسي والمضخة',
                 '${_fmt(r.designFlowM3h)} م³/ساعة',
               ),
             );
           designFlow = r.designFlowM3h;
           dripResult = r;
+          // جدول تشغيل مختصر للقطاعات
+          lines.add(const IrrigationResultLine.section('جدول تشغيل القطاعات (مختصر)'));
+          final n = math.min(r.sectorFlowsM3h.length, 8);
+          for (var i = 0; i < n; i++) {
+            lines.add(IrrigationResultLine.row(
+              'القطاع ${i + 1}',
+              'تصرف ${_fmt(r.sectorFlowsM3h[i], 3)} م³/س — زمن ${_fmt(r.runtimeHoursPerSector)} س',
+            ));
+          }
+          if (r.sectorFlowsM3h.length > 8) {
+            lines.add(IrrigationResultLine.row(
+              '...',
+              'متبقي ${r.sectorFlowsM3h.length - 8} قطاع (أقصى/أدنى تصرف ${_fmt(r.maxSectorFlowM3h, 3)}/${_fmt(r.sectorFlowsM3h.reduce(math.min), 3)})',
+            ));
+          }
         }
         break;
       case IrrigationType.sprinkler:
         {
-          final area = IrrigationCalc.areaToM2(_v('area'), _unit);
-          final dims = IrrigationDxf.fieldDims(area, _v('aspect'));
+          final area = _designAreaM2;
+          final boundary = _siteBoundary;
+          final dims = boundary != null
+              ? () {
+                  final xs = boundary.map((p) => p.x);
+                  final ys = boundary.map((p) => p.y);
+                  final w = xs.reduce(math.max) - xs.reduce(math.min);
+                  final h = ys.reduce(math.max) - ys.reduce(math.min);
+                  // استخدم أبعاد مستطيل الإحاطة كتقريب للهيدروليكا
+                  return (width: w > 0 ? w : math.sqrt(area), length: h > 0 ? h : math.sqrt(area));
+                }()
+              : IrrigationDxf.fieldDims(area, _v('aspect'));
           final infil = NumberUtils.tryParseDouble(_ctrl('infil').text);
           final sectors = _v('sectors').round();
           final r = IrrigationCalc.sprinkler(
@@ -1096,10 +1205,12 @@ class _IrrigationCalculatorScreenState
     if (designFlow != null) {
       final mainLen = _v('mainLen');
       final dripBudget = _dripLossBudget;
+      final pipeC = IrrigationCalc.hazenWilliamsCForMaterial(_ctrl('pipeMaterial').text);
       final pipe = IrrigationCalc.pickDiameter(
         flowM3h: designFlow,
         lengthM: mainLen > 0 ? mainLen : 1,
         maxLossM: dripBudget?.mainM,
+        c: pipeC,
       );
       mainPipe = pipe;
       lines.add(const IrrigationResultLine.section('الماسورة الرئيسية'));
@@ -1121,6 +1232,14 @@ class _IrrigationCalculatorScreenState
         ..add(
           IrrigationResultLine.row('فاقد الاحتكاك', '${_fmt(pipe.lossM)} م'),
         );
+      // أقطار بديلة (أكبر)
+      final bigger = IrrigationCalc.standardDiametersMm.where((d) => d > pipe.diameterMm).take(2).toList();
+      if (bigger.isNotEmpty) {
+        lines.add(IrrigationResultLine.row(
+          'أقطار بديلة (أكبر)',
+          bigger.map((d) => '${d.toInt()} مم').join('، '),
+        ));
+      }
       lines.add(
         IrrigationResultLine.row(
           'طول الماسورة الرئيسية',
@@ -1150,6 +1269,7 @@ class _IrrigationCalculatorScreenState
           flowM3h: dripResult.maxSectorFlowM3h,
           lengthM: subMainLengthM,
           maxLossM: dripBudget?.subMainM,
+          c: pipeC,
         );
         dripSubMainLossM = subMain.lossM;
         if (subMain.ok) {
@@ -1218,13 +1338,14 @@ class _IrrigationCalculatorScreenState
             '${_fmt(elevationDelta)} م ${elevationDelta > 0 ? '(مضاف للارتفاع الاستاتيكي)' : '(بيقلل الارتفاع الاستاتيكي)'}'));
       }
 
+      final equipmentLossM = math.max(0, _v('equip')) + math.max(0, _v('fittingLoss'));
       final pump = _needsPump ? IrrigationCalc.pump(
         flowM3h: designFlow,
         staticLiftM: effectiveLift,
         operatingHeadM: _v('head'),
         frictionLossM: totalFrictionLossM,
         minorLossPct: _v('minor'),
-        equipmentLossM: _v('equip'),
+        equipmentLossM: equipmentLossM,
         pumpEfficiency: _v('pumpEff') / 100,
         motorEfficiency: _v('motorEff') / 100,
       ) : null;
@@ -1266,6 +1387,32 @@ class _IrrigationCalculatorScreenState
               '${_fmt(pump.recommendedMotorKw)} كيلوواط ≈ ${_fmt(pump.recommendedMotorHp, 1)} حصان',
             ),
           );
+        // طاقة وتكلفة تقديرية
+        final hoursPerDay = _type == IrrigationType.drip
+            ? (dripResult?.totalRuntimeHours ?? _v('hours'))
+            : _type == IrrigationType.sprinkler
+                ? (sprinklerResult != null ? sprinklerResult.runtimeHoursPerSector * _v('sectors') : _v('hours'))
+                : _type == IrrigationType.surface
+                    ? (surfaceResult?.irrigationHours ?? _v('hours'))
+                    : (pivotResult?.need.perIrrigationVolumeM3 != null && designFlow > 0
+                        ? pivotResult!.need.perIrrigationVolumeM3 / designFlow
+                        : _v('rotation'));
+        final kwhPerIrrigation = pump.motorInputKw * hoursPerDay;
+        final price = NumberUtils.tryParseDouble(_ctrl('energyPrice').text);
+        lines.add(const IrrigationResultLine.section('الطاقة والتكلفة (تقديري)'));
+        lines.add(IrrigationResultLine.row('الطاقة لكل ريّة', '${_fmt(kwhPerIrrigation)} كيلوواط-ساعة'));
+        if (price != null && price > 0) {
+          lines.add(IrrigationResultLine.row('تكلفة الريّة', '${_fmt(kwhPerIrrigation * price)} جنيه'));
+          final irrigationsPerMonth = (30 / math.max(1, _v('interval')));
+          lines.add(IrrigationResultLine.row('تكلفة شهرية تقديرية', '${_fmt(kwhPerIrrigation * price * irrigationsPerMonth)} جنيه'));
+        } else {
+          lines.add(const IrrigationResultLine.row('تكلفة الريّة', 'أدخل سعر الكهرباء لعرض التكلفة'));
+        }
+        if (_powerType == 'solar') {
+          final peakSunHours = 5.0;
+          final panelKw = pump.motorInputKw / (peakSunHours * 0.75);
+          lines.add(IrrigationResultLine.row('قدرة ألواح شمسية تقريبية', '${_fmt(panelKw, 1)} كيلوواط (فرض شمس 5 ساعات وكفاءة 75%)'));
+        }
       }
       _subMainPipe = null;
       _networkLossM = totalFrictionLossM;
@@ -2342,17 +2489,51 @@ class _IrrigationCalculatorScreenState
             ),
             if (_needsPump) ...[
               _title('الماسورة الرئيسية والمضخة'),
-              _two(_field('lift', suffix: 'م'), _field('equip', suffix: 'م')),
+              _two(_field('lift', suffix: 'م'), _field('equip', suffix: 'م', label: 'فاقد الفلاتر (م)')),
               _gap(),
               _two(
+                _field('fittingLoss', suffix: 'م', label: 'فواقد محابس/عداد/محاقن (م)'),
                 _field('minor', suffix: '%'),
-                _field('pumpEff', suffix: '%'),
               ),
               _gap(),
-              _field('motorEff', suffix: '%'),
-              _hint('الارتفاع الاستاتيكي بيتضاف له فرق منسوب (سطح الحقل − المضخة). الفواقد الثانوية نسبة من احتكاك المواسير فقط، وفاقد الفلاتر والتركيبات قيمة مستقلة بدون تكرار. رأس المضخة بيشمل فقد الرئيسية والسبماين والخطوط الفرعية.'),
+              _two(_field('pumpEff', suffix: '%'), _field('motorEff', suffix: '%')),
+              _gap(),
+              _two(
+                DropdownButtonFormField<String>(
+                  initialValue: _ctrl('pipeMaterial').text.isEmpty ? 'PVC' : _ctrl('pipeMaterial').text,
+                  decoration: _dec('مادة المواسير'),
+                  items: const [
+                    DropdownMenuItem(value: 'PVC', child: Text('PVC (C=150)')),
+                    DropdownMenuItem(value: 'PE', child: Text('PE/HDPE (C=140)')),
+                    DropdownMenuItem(value: 'Steel', child: Text('حديد (C=120)')),
+                  ],
+                  onChanged: (v) => setState(() => _ctrl('pipeMaterial').text = v ?? 'PVC'),
+                ),
+                _field('energyPrice', suffix: 'جنيه/ك.و.س', label: 'سعر الكهرباء (اختياري)'),
+              ),
+              _hint('الارتفاع الاستاتيكي بيتضاف له فرق منسوب (سطح الحقل − المضخة). الفواقد الثانوية نسبة من احتكاك المواسير فقط. فاقد الفلاتر والمحاقن/المحابس بيتكتب بالمتر وبيتجمع للمضخة. رأس المضخة بيشمل فقد الرئيسية والسبماين والخطوط الفرعية.'),
             ],
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _saveProject,
+                    icon: const Icon(Icons.save),
+                    label: const Text('حفظ التصميم'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _loadProject,
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('فتح تصميم'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             ElevatedButton.icon(
               onPressed: _calculate,
               icon: const Icon(Icons.calculate),

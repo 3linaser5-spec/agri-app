@@ -212,6 +212,7 @@ class IrrigationCalc {
     DripFieldLayout? fieldLayout,
     double otherLossM = 0,
     double elevationRiseM = 0,
+    double lateralC = 150,
   }) {
     if (!_pos(rowSpacingM) ||
         !_pos(plantSpacingM) ||
@@ -288,7 +289,7 @@ class IrrigationCalc {
           flowM3h: lateralFlow,
           diameterMm: lateralInnerMm,
           lengthM: hydraulicLengthM,
-          c: 150,
+          c: lateralC,
         ) *
         christiansenF(emittersPerLateral);
 
